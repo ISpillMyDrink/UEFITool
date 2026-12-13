@@ -383,9 +383,22 @@ UEFITool::UEFITool(QWidget* parent)
 
     // Create UI
     ui->setupUi(this);
+    setMinimumSize(1000, 640);
     setStyle(new DockProxyStyle(style()));
     setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
     ui->hexViewWidgetContents->layout()->addWidget(&selectedHexView);
+
+    // The inspector shows short values, so it must not take the room the trees need
+    ui->infoDock->setMinimumWidth(240);
+    ui->infoDock->setMaximumWidth(420);
+
+    // A dock closed by the user comes back through the View menu, not only through Reset docks layout
+    QMenu* docksMenu = ui->menuView->addMenu(tr("Docks"));
+    QDockWidget* toggleableDocks[] = { ui->structureTreeDock,  ui->infoDock,       ui->hexViewDock,
+                                       ui->parserMessagesDock, ui->fitDock,        ui->securityDock,
+                                       ui->finderMessagesDock, ui->bruteForceDock, ui->builderMessagesDock };
+    for (size_t i = 0; i < sizeof(toggleableDocks) / sizeof(toggleableDocks[0]); i++)
+        docksMenu->addAction(toggleableDocks[i]->toggleViewAction());
 
     // The Structure dock is split into the physical image and a read-only view of the rebuilt image and its
     // derived flashable views. The split is made here, so the existing dock layout and its saved state stay
@@ -425,8 +438,12 @@ UEFITool::UEFITool(QWidget* parent)
 
         virtualSplitter->addWidget(physicalPane);
         virtualSplitter->addWidget(virtualPane);
-        virtualSplitter->setStretchFactor(0, 1);
-        virtualSplitter->setStretchFactor(1, 1);
+        // The physical tree is the one being edited, so it gets the larger half and the handle stays visible
+        virtualSplitter->setStretchFactor(0, 3);
+        virtualSplitter->setStretchFactor(1, 2);
+        virtualSplitter->setSizes(QList<int>() << 600 << 400);
+        virtualSplitter->setHandleWidth(6);
+        virtualSplitter->setChildrenCollapsible(true);
         structureLayout->addWidget(virtualSplitter);
 
         connect(virtualOnlyChanges, SIGNAL(toggled(bool)), this, SLOT(toggleVirtualOnlyChanges(bool)));
@@ -2114,7 +2131,9 @@ void UEFITool::enableDock(QDockWidget* const dock, const bool enable)
     if (!dock)
         return;
 
+    // An empty dock is hidden instead of left as a grey tab, so the bottom strip only shows what has content
     dock->setEnabled(enable);
+    dock->setVisible(enable);
     updateDock(dock);
 }
 
@@ -2175,7 +2194,8 @@ void UEFITool::resetDocks()
         dock->widget()->setContentsMargins(0, 0, 0, 0);
         dock->widget()->layout()->setContentsMargins(margins);
         dock->setWindowFlags(dock->windowFlags() | Qt::WindowTitleHint);
-        dock->setHidden(false);
+        if (dock->isEnabled())
+            dock->setHidden(false);
         updateDock(dock);
     }
 }
@@ -2841,7 +2861,18 @@ void UEFITool::readSettings()
 #endif
     currentFont = QFont(fontName, fontSize);
     currentFont.setStyleHint(QFont::Monospace);
-    QApplication::setFont(currentFont);
+    // Only the trees and the raw text keep the monospace font; menus, buttons and dialogs use the desktop font
+    QWidget* monospaceWidgets[] = { ui->structureTreeView,
+                                    virtualTreeView,
+                                    ui->infoEdit,
+                                    ui->securityEdit,
+                                    ui->parserMessagesListWidget,
+                                    ui->finderMessagesListWidget,
+                                    ui->builderMessagesListWidget };
+    for (size_t i = 0; i < sizeof(monospaceWidgets) / sizeof(monospaceWidgets[0]); i++) {
+        if (monospaceWidgets[i])
+            monospaceWidgets[i]->setFont(currentFont);
+    }
     QFont hexFont = currentFont;
     hexFont.setStretch(QFont::SemiCondensed);
     selectedHexView.setFont(hexFont);
