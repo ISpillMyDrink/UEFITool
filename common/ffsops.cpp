@@ -94,16 +94,35 @@ USTATUS FfsOperations::replace(const UModelIndex & index, UByteArray & data, con
             if (result == U_SUCCESS)
                 result = parser.parseVolumeBody(newIndex);
             break;
-        case Types::Region:
-            if (model->subtype(index) == Subtypes::BiosRegion)
+        case Types::Region: {
+            // Every region subtype is replaceable: the ones with a parser of their own go through it, and the
+            // rest keep their bytes as a region, with the contents tried as a raw area first
+            const UINT8 subtype = model->subtype(index);
+            if (subtype == Subtypes::BiosRegion)
                 result = parser.parseBiosRegion(replacement, offset, parent, newIndex);
-            else if (model->subtype(index) == Subtypes::MeRegion)
+            else if (subtype == Subtypes::MeRegion)
                 result = parser.parseMeRegion(replacement, offset, parent, newIndex);
-            else if (model->subtype(index) == Subtypes::GbeRegion)
+            else if (subtype == Subtypes::GbeRegion)
                 result = parser.parseGbeRegion(replacement, offset, parent, newIndex);
-            else if (model->subtype(index) == Subtypes::PdrRegion)
+            else if (subtype == Subtypes::PdrRegion)
                 result = parser.parsePdrRegion(replacement, offset, parent, newIndex);
-            break;
+            else if (subtype == Subtypes::OsseRegion)
+                result = parser.parseOsseRegion(replacement, offset, parent, newIndex);
+            else if (subtype == Subtypes::DevExp1Region)
+                result = parser.parseDevExp1Region(replacement, offset, parent, newIndex);
+            else {
+                result = parser.parseGenericRegion(subtype, replacement, offset, parent, newIndex);
+                if (result == U_SUCCESS && newIndex.isValid()) {
+                    // Microcode and EC regions hold recognisable items; anything else is kept as one padding
+                    if (subtype == Subtypes::MicrocodeRegion || subtype == Subtypes::EcRegion)
+                        result = parser.parseRawArea(newIndex);
+                    if (result || model->rowCount(newIndex) == 0) {
+                        addPadding(model, 0, replacement, newIndex);
+                        result = U_SUCCESS;
+                    }
+                }
+            }
+        } break;
         default: break;
     }
     model->setInsertionPoint(UModelIndex());

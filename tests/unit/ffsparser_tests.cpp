@@ -110,6 +110,30 @@ static std::string ffsVolume(const std::vector<std::string> & files)
     return header + body + std::string(size - 0x48 - body.size(), '\xFF');
 }
 
+// A 16 KB Intel image with a descriptor, a BIOS region and an EC region; the BIOS holds a volume, so the image
+// parses as a whole one, and the EC holds plain bytes with no parser to break them up
+static std::string intelImageWithEcRegion()
+{
+    std::string image(0x4000, '\xFF');
+    image.replace(0x10, 4, "\x5A\xA5\xF0\x0F", 4); // Descriptor signature
+    // FLMAP0: component base 3, region base 0x54, three regions. FLMAP1: master base 4
+    put(image, 0x14, 3 | (0x54 << 16) | (2 << 24), 4);
+    put(image, 0x18, 4, 4);
+    image[0x32] = 2; // A non-zero read clock makes it a version 2 descriptor, which has regions past microcode
+    // Region section at 0x540: descriptor 0, BIOS 1, EC 2, one 4 KB block each
+    put(image, 0x540, 0, 2);
+    put(image, 0x544, 1, 2);
+    put(image, 0x546, 1, 2);
+    put(image, 0x560, 2, 2);
+    put(image, 0x562, 2, 2);
+    // The region bodies
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    image.replace(0x1000, bios.size(), bios);
+    image.replace(0x2000, 0x1000, std::string(0x1000, 'E'));
+    return image;
+}
+
 static int countItems(const TreeModel & model, const UINT8 type, const UModelIndex & index = UModelIndex())
 {
     int count = index.isValid() && model.type(index) == type ? 1 : 0;
@@ -558,6 +582,34 @@ static UModelIndex findItem(const TreeModel & model, const UINT8 type, const UIN
             return found;
     }
     return UModelIndex();
+}
+
+TEST_CASE("A region without a parser of its own can be replaced")
+{
+    const UByteArray image = toBytes(intelImageWithEcRegion());
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex ec = findItem(model, Types::Region, Subtypes::EcRegion);
+    REQUIRE(ec.isValid());
+
+    FfsOperations operations(&model);
+    UByteArray replacement(0x1000, 'Z');
+    REQUIRE(operations.replace(ec, replacement, REPLACE_MODE_AS_IS) == U_SUCCESS);
+    REQUIRE(operations.getLastReplacement().isValid());
+    CHECK(model.subtype(operations.getLastReplacement()) == Subtypes::EcRegion);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+    CHECK(built.indexOf(replacement) >= 0);
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
 }
 
 TEST_CASE("An AMI BIOS Guard PFAT update holds its blocks, script, data and signature")
