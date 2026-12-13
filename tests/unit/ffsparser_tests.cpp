@@ -640,6 +640,28 @@ TEST_CASE("A region without a parser of its own can be replaced")
     CHECK(ParserInvariants(&builtModel).verify(built).empty());
 }
 
+TEST_CASE("A volume inside an AMI ROM hole file is parsed")
+{
+    const std::string inner = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x33, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'y')))));
+    const UINT8 holeGuid[16] = { 0xFC, 0x01, 0xCA, 0x05, 0xC1, 0x0F, 0xDC, 0x11,
+                                 0x90, 0x11, 0x00, 0x17, 0x31, 0x53, 0xEB, 0xA8 };
+    const std::string hole(holeGuid, holeGuid + sizeof(holeGuid));
+    const UByteArray image =
+        toBytes(ffsVolume(std::vector<std::string>(1, ffsFileGuid(hole, EFI_FV_FILETYPE_RAW, inner))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex romHole = findItem(model, Types::File, EFI_FV_FILETYPE_RAW);
+    REQUIRE(romHole.isValid());
+    CHECK(model.text(romHole) == "AMI ROM hole");
+    CHECK(model.rowCount(romHole) == 1);
+    CHECK(model.type(model.index(0, 0, romHole)) == Types::Volume);
+    CHECK(countItems(model, Types::Volume) == 2);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
 TEST_CASE("An AMI BIOS Guard PFAT update holds its blocks, script, data and signature")
 {
     const UByteArray image = toBytes(pfatFile(

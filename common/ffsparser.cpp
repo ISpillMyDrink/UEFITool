@@ -5431,8 +5431,11 @@ USTATUS FfsParser::parseFileBody(const UModelIndex & index)
             model->setText(index, UString("AMI ROM hole"));
             // Mark ROM hole file as Fixed in the image
             model->setFixed(index, Fixed);
-            // No need to parse further
-            return U_SUCCESS;
+            // The hole is data, but AMI puts a whole volume into it in some images, so scan it like a raw area
+            {
+                const USTATUS rawResult = parseRawArea(index);
+                return rawResult == U_STORES_NOT_FOUND ? U_SUCCESS : rawResult;
+            }
         }
 
         if (bruteForce && tryImageParsersFirst(index) == U_SUCCESS)
