@@ -162,6 +162,22 @@ USTATUS FfsOperations::remove(const UModelIndex & index)
     return U_SUCCESS;
 }
 
+USTATUS FfsOperations::erase(const UModelIndex & index)
+{
+    // Sanity check
+    if (!index.isValid())
+        return U_INVALID_PARAMETER;
+    if (model->type(index) != Types::File && model->type(index) != Types::Section)
+        return U_INVALID_PARAMETER;
+
+    // An erased item keeps its bytes in the image: no other item moves, so a VTF or FIT target survives
+    model->setAction(index, Actions::Erase);
+    const UModelIndex parent = index.parent();
+    if (parent.isValid() && model->type(parent) != Types::Root && model->action(parent) == Actions::NoAction)
+        return rebuild(parent);
+    return U_SUCCESS;
+}
+
 USTATUS FfsOperations::rebuild(const UModelIndex & index)
 {
     // Sanity check

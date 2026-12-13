@@ -123,6 +123,7 @@ private slots:
     void rebuild();
 
     void remove();
+    void eraseItem();
 
     void copyMessage();
     void copyAllMessages();

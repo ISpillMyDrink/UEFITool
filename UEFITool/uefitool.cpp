@@ -539,6 +539,7 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionReplace, SIGNAL(triggered()), this, SLOT(replaceAsIs()));
     connect(ui->actionReplaceBody, SIGNAL(triggered()), this, SLOT(replaceBody()));
     connect(ui->actionRemove, SIGNAL(triggered()), this, SLOT(remove()));
+    connect(ui->actionErase, SIGNAL(triggered()), this, SLOT(eraseItem()));
     connect(ui->actionRebuild, SIGNAL(triggered()), this, SLOT(rebuild()));
     connect(ui->actionMessagesCopy, SIGNAL(triggered()), this, SLOT(copyMessage()));
     connect(ui->actionMessagesCopyAll, SIGNAL(triggered()), this, SLOT(copyAllMessages()));
@@ -694,6 +695,7 @@ void UEFITool::init()
     ui->actionSearch->setEnabled(false);
     ui->actionBruteForce->setEnabled(false);
     ui->actionSaveImageFile->setEnabled(false);
+    ui->actionErase->setEnabled(false);
     ui->actionGoToBase->setEnabled(false);
     ui->actionGoToAddress->setEnabled(false);
     ui->actionExportDiscoveredKeys->setEnabled(false);
@@ -987,6 +989,7 @@ void UEFITool::populateUi(const QModelIndex & current)
     ui->actionReplace->setEnabled(canReplace);
     ui->actionReplaceBody->setEnabled(type == Types::File || type == Types::Section);
     ui->actionRemove->setEnabled(type == Types::File || type == Types::Section);
+    ui->actionErase->setEnabled(type == Types::File || type == Types::Section);
     ui->actionSaveImageFile->setEnabled(model->rowCount() > 0);
     ui->actionExtractBody->setDisabled(model->hasEmptyBody(current));
     ui->actionExtractUncompressed->setDisabled(model->hasEmptyUncompressedData(current));
@@ -1193,6 +1196,7 @@ void UEFITool::populateVirtualUi(const QModelIndex & current)
     ui->actionReplace->setEnabled(false);
     ui->actionReplaceBody->setEnabled(false);
     ui->actionRemove->setEnabled(false);
+    ui->actionErase->setEnabled(false);
     ui->actionRebuild->setEnabled(false);
     ui->actionExtract->setEnabled(false);
     ui->actionExtractBody->setEnabled(false);
@@ -1745,6 +1749,24 @@ void UEFITool::extractBody()
 void UEFITool::extractUncompressed()
 {
     extract(EXTRACT_MODE_UNCOMPRESSED);
+}
+
+void UEFITool::eraseItem()
+{
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->erase(index);
+    if (result) {
+        QMessageBox::critical(this, tr("Erase failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+    ui->statusBar->showMessage(tr("Erased in place, the sizes and offsets are kept"), 5000);
+    imageEdited = true;
+    updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::extract(const UINT8 mode)

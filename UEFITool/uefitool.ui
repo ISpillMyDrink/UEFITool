@@ -464,6 +464,7 @@
      <addaction name="actionReplaceBody"/>
      <addaction name="separator"/>
      <addaction name="actionRemove"/>
+     <addaction name="actionErase"/>
     </widget>
     <widget class="QMenu" name="menuSectionActions">
      <property name="title">
@@ -491,6 +492,7 @@
      <addaction name="actionReplaceBody"/>
      <addaction name="separator"/>
      <addaction name="actionRemove"/>
+     <addaction name="actionErase"/>
     </widget>
     <widget class="QMenu" name="menuMessageActions">
      <property name="enabled">
@@ -659,6 +661,17 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Del</string>
+   </property>
+  </action>
+  <action name="actionErase">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Erase in &amp;place</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+Del</string>
    </property>
   </action>
   <action name="actionOpenImageFile">

@@ -483,6 +483,8 @@ USTATUS FfsBuilder::buildFile(const UModelIndex & index, UByteArray & file)
         file.clear();
         return U_SUCCESS;
     }
+    else if (action == Actions::Erase)
+        return erase(index, file);
     else if (action != Actions::Rebuild && action != Actions::Replace) {
         msg(UString("buildFile: unexpected action ") + actionTypeToUString(action), index);
         return U_NOT_IMPLEMENTED;
@@ -646,6 +648,8 @@ USTATUS FfsBuilder::buildSection(const UModelIndex & index, UByteArray & section
         section.clear();
         return U_SUCCESS;
     }
+    else if (action == Actions::Erase)
+        return erase(index, section);
     else if (action != Actions::Rebuild && action != Actions::Replace) {
         msg(UString("buildSection: unexpected action ") + actionTypeToUString(action), index);
         return U_NOT_IMPLEMENTED;

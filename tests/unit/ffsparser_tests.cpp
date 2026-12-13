@@ -1220,6 +1220,39 @@ TEST_CASE("A renamed Volume Top File is still protected by the builder")
     CHECK(builder.build(model.index(0, 0), built) == U_INVALID_VOLUME);
 }
 
+TEST_CASE("Erasing a file keeps its size and every later offset")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        { ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))),
+          ffsFile(0x33, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'y'))) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex firstFile = findItem(model, Types::File, 0xFF);
+    REQUIRE(firstFile.isValid());
+    const int originalSecondData = image.indexOf(UByteArray(32, 'y'));
+    REQUIRE(originalSecondData > 0);
+
+    FfsOperations operations(&model);
+    REQUIRE(operations.erase(firstFile) == U_SUCCESS);
+    CHECK(model.action(firstFile) == Actions::Erase);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+    CHECK(built.indexOf(UByteArray(32, 'x')) < 0);
+    CHECK(built.indexOf(UByteArray(32, 'y')) >= 0);
+    // The second file did not move
+    CHECK(built.indexOf(UByteArray(32, 'y')) == originalSecondData);
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
+}
+
 TEST_CASE("Replacing a section inside a compressed volume recompresses it")
 {
     const std::string inner = ffsVolume(std::vector<std::string>(

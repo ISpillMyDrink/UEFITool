@@ -36,6 +36,8 @@ public:
     USTATUS replace(const UModelIndex & index, UByteArray & data, const UINT8 mode);
 
     USTATUS remove(const UModelIndex & index);
+    // Fill a file or section with the volume's empty byte, keeping its size and every offset
+    USTATUS erase(const UModelIndex & index);
     USTATUS rebuild(const UModelIndex & index);
 
 private:
