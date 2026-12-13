@@ -1191,17 +1191,10 @@ void UEFITool::virtualContextMenu(const QPoint & position)
 
     virtualTreeView->setCurrentIndex(clicked);
     const UModelIndex source = virtualProxy->mapToSource(clicked);
-    UModelIndex image = source;
-    while (image.isValid() && virtualModel->type(image) != Types::Image)
-        image = image.parent();
 
     // The same menu the physical item of this type has, with the actions that need the physical bytes disabled.
     // Extraction works on the virtual item, so the assembled image can still leave the tool
     QMenu menu(this);
-    QAction* extractImage = menu.addAction(tr("Extract image..."));
-    extractImage->setEnabled(image.isValid());
-    menu.addSeparator();
-
     QMenu* physicalMenu = nullptr;
     switch (virtualModel->type(source)) {
         case Types::Capsule:                   physicalMenu = ui->menuCapsuleActions; break;
@@ -1260,10 +1253,6 @@ void UEFITool::virtualContextMenu(const QPoint & position)
     QAction* chosen = menu.exec(virtualTreeView->viewport()->mapToGlobal(position));
     if (!chosen)
         return;
-    if (chosen == extractImage) {
-        extractVirtual();
-        return;
-    }
     if (chosen == copyName) {
         QApplication::clipboard()->setText(virtualModel->name(source));
         return;
@@ -1284,22 +1273,6 @@ void UEFITool::virtualContextMenu(const QPoint & position)
         extractVirtualItem(EXTRACT_MODE_BODY);
     else if (original == ui->actionExtractUncompressed)
         extractVirtualItem(EXTRACT_MODE_UNCOMPRESSED);
-}
-
-void UEFITool::extractVirtual()
-{
-    if (!virtualTreeView || !virtualModel || !virtualProxy)
-        return;
-    UModelIndex index = virtualProxy->mapToSource(virtualTreeView->currentIndex());
-    while (index.isValid() && virtualModel->type(index) != Types::Image)
-        index = index.parent();
-    if (!index.isValid())
-        return;
-
-    const QModelIndex proxyIndex = virtualProxy->mapFromSource(index);
-    if (proxyIndex.isValid())
-        virtualTreeView->setCurrentIndex(proxyIndex);
-    extractVirtualItem(EXTRACT_MODE_AS_IS);
 }
 
 void UEFITool::extractVirtualItem(const UINT8 mode)

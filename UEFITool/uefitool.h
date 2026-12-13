@@ -263,7 +263,6 @@ private slots:
     void populateVirtualUi(const QModelIndex & current);
     void refreshVirtualView();
     void scheduleVirtualRefresh();
-    void extractVirtual();
     void extractVirtualItem(const UINT8 mode);
     void showRepairGuideForVirtualItem();
     void virtualContextMenu(const QPoint & position);
