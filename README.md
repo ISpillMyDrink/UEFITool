@@ -29,6 +29,7 @@ The missing parts are in development.
 
 The new engine can rebuild an image in the tree after items were replaced or removed, and save the result:
 * **Replace** a region, volume, file or section as is, or replace the body of a file or section with another file. Every region type has a replacement path, including EC and microcode regions.
+* **Replace with item from image** copies a region, volume, file or section from another parsed image: the donor is opened in a tree dialog, only the same item type can be picked, and a different subtype is confirmed before the copy.
 * **Remove** a file or section. The freed space becomes free space at the end of its volume, and the image keeps its size.
 * **Erase in place** fills a file or section with the volume's empty byte and keeps its size, so every later offset, VTF address and FIT target stays where it was.
 * **Patch bytes** in the full or body hex view of a volume, file, section or region, and apply the patch through the same parser the builder uses.
