@@ -134,6 +134,29 @@ static int countAllItems(const TreeModel* tree, const QModelIndex & index)
     return count;
 }
 
+// The names of the changed items whose bytes or ancestors lie in a range Boot Guard or the vendor hashes
+static void collectProtectedEdits(const TreeModel* tree, const QModelIndex & index, QStringList & names)
+{
+    if (!index.isValid())
+        return;
+    const UINT8 action = tree->action(index);
+    if (action == Actions::Replace || action == Actions::Remove || action == Actions::Erase) {
+        for (QModelIndex current = index; current.isValid(); current = current.parent()) {
+            if (tree->marking(current) != BootGuardMarking::None) {
+                if (names.size() < 20) {
+                    QString name = tree->name(index);
+                    if (!tree->text(index).isEmpty())
+                        name += QStringLiteral(" ") + tree->text(index);
+                    names << name;
+                }
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < tree->rowCount(index); i++)
+        collectProtectedEdits(tree, tree->index(i, 0, index), names);
+}
+
 // Table rows sort by the text of the column clicked, except a row marked to stay first, such as the FIT's own
 // header entry. Qt sorts the other way by swapping the items it compares, so the order decides the answer
 class SortedTableItem : public QTableWidgetItem {
@@ -1891,6 +1914,28 @@ bool UEFITool::verifyBuiltImage(const UByteArray & image, QString & failure)
     if (expected != actual)
         problems << tr("The rebuilt image holds %1 items, but the edited tree keeps %2").arg(actual).arg(expected);
 
+    // The protected ranges and the Boot Guard structures are hashed, so their new checksums have to match
+    if (ffsParser && ffsParser->getSecurityInfo() != verifyParser.getSecurityInfo())
+        problems << tr("The security information of the rebuilt image differs from the opened one, so a "
+                       "protected range or a Boot Guard structure no longer matches its hash");
+
+    // A FIT entry that pointed at an item can point nowhere once an edit moved the item
+    std::vector<std::pair<UString, UModelIndex>> openedMessages;
+    if (ffsParser)
+        openedMessages = ffsParser->getMessages();
+    const std::vector<std::pair<UString, UModelIndex>> builtMessages = verifyParser.getMessages();
+    for (size_t i = 0; i < builtMessages.size(); i++) {
+        const bool fitProblem = builtMessages[i].first.contains(QStringLiteral("FIT entry"))
+            && builtMessages[i].first.contains(QStringLiteral("not found"));
+        if (!fitProblem)
+            continue;
+        bool alreadyReported = false;
+        for (size_t j = 0; j < openedMessages.size() && !alreadyReported; j++)
+            alreadyReported = openedMessages[j].first == builtMessages[i].first;
+        if (!alreadyReported)
+            problems << builtMessages[i].first;
+    }
+
     failure = problems.join(QStringLiteral("\n"));
     return problems.isEmpty();
 }
@@ -1899,6 +1944,21 @@ void UEFITool::saveImageFile()
 {
     if (!model || !ffsBuilder || !model->rowCount())
         return;
+
+    // Boot Guard and the vendor hash the IBB and the ranges they cover, and an edit inside one of them makes
+    // the machine refuse the image, so it is confirmed before the build starts
+    QStringList protectedEdits;
+    collectProtectedEdits(model, model->index(0, 0), protectedEdits);
+    if (!protectedEdits.isEmpty()) {
+        const QMessageBox::StandardButton answer = QMessageBox::warning(
+            this, tr("Boot Guard protected range"),
+            tr("The edit changes items in a range that Boot Guard or the vendor hashes:\n\n%1\n\n"
+               "The machine may refuse to boot. Save anyway?")
+                .arg(protectedEdits.join(QStringLiteral("\n"))),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+    }
 
     ffsBuilder->clearMessages();
     UByteArray image;
