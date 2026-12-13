@@ -48,6 +48,17 @@ USTATUS FfsBuilder::erase(const UModelIndex & index, UByteArray & erased)
     return U_SUCCESS;
 }
 
+// A volume top file is called at a fixed address, so the builder finds it by its GUID rather than by the text
+// the parser gave it, which a rename or a translation would change
+static bool isVolumeTopFile(const TreeModel* model, const UModelIndex & index)
+{
+    if (model->type(index) != Types::File)
+        return false;
+    const UByteArray header = model->header(index);
+    return header.size() >= (int)EFI_FFS_VOLUME_TOP_FILE_GUID.size()
+        && header.left(EFI_FFS_VOLUME_TOP_FILE_GUID.size()) == EFI_FFS_VOLUME_TOP_FILE_GUID;
+}
+
 // Whether an item holds anything that an edit marked, which is what makes a rebuild above it change anything
 static bool hasChangedDescendant(const TreeModel* model, const UModelIndex & index)
 {
@@ -365,14 +376,14 @@ USTATUS FfsBuilder::buildVolume(const UModelIndex & index, UByteArray & volume)
         const UINT8 type = model->type(child);
 
         // A Volume Top File is called at a fixed address, so the files before it must keep their sizes
-        if (type == Types::File && model->text(child) == UString("Volume Top File")) {
+        if (isVolumeTopFile(model, child)) {
             hasVtf = true;
             sawVtf = true;
         }
 
         // A removed file leaves no alignment bytes behind
         if (model->action(child) == Actions::Remove) {
-            if (!sawVtf || (type == Types::File && model->text(child) == UString("Volume Top File")))
+            if (!sawVtf || isVolumeTopFile(model, child))
                 layoutChanged = true;
             continue;
         }

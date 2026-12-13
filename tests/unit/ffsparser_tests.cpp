@@ -1174,6 +1174,29 @@ TEST_CASE("Removing a file before a Volume Top File is refused, as its address w
     CHECK(builder.build(model.index(0, 0), built) == U_INVALID_VOLUME);
 }
 
+TEST_CASE("A renamed Volume Top File is still protected by the builder")
+{
+    const std::string vtfGuid("\x2E\x06\xA0\x1B\x79\xC7\x82\x45\x85\x66\x33\x6A\xE8\xF7\x8F\x09", 16);
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        { ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))),
+          ffsFileGuid(vtfGuid, EFI_FV_FILETYPE_RAW, ffsSection(EFI_SECTION_RAW, std::string(16, 'v'))) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex vtf = findItem(model, Types::File, EFI_FV_FILETYPE_RAW);
+    REQUIRE(vtf.isValid());
+    model.setText(vtf, UString("A translated name"));
+    const UModelIndex firstFile = findItem(model, Types::File, 0xFF);
+    REQUIRE(firstFile.isValid());
+
+    FfsOperations operations(&model);
+    REQUIRE(operations.remove(firstFile) == U_SUCCESS);
+    FfsBuilder builder(&model);
+    UByteArray built;
+    CHECK(builder.build(model.index(0, 0), built) == U_INVALID_VOLUME);
+}
+
 TEST_CASE("Replacing a section inside a compressed volume recompresses it")
 {
     const std::string inner = ffsVolume(std::vector<std::string>(
