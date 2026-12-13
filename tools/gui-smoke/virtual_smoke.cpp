@@ -107,6 +107,8 @@ int main(int argc, char** argv)
     std::printf("virtual context menu: %s\n",
                 virtualView->contextMenuPolicy() == Qt::CustomContextMenu ? "yes" : "no");
     std::printf("hex patch button: %s\n", tool.findChild<QPushButton*>("hexApplyButton") ? "yes" : "no");
+    QAction* replaceWithImage = tool.findChild<QAction*>("actionReplaceWithImage");
+    std::printf("cross-image replace action: %s\n", replaceWithImage ? "yes" : "no");
     const QAbstractItemModel* model = virtualView->model();
     const int initialRoots = model->rowCount();
     std::printf("virtual roots: %d\n", initialRoots);

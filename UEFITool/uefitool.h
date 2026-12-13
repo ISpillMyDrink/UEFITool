@@ -120,6 +120,7 @@ private slots:
     void replace(const UINT8 mode);
     void replaceAsIs();
     void replaceBody();
+    void replaceWithImage();
 
     void rebuild();
 

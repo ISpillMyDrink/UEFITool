@@ -34,6 +34,8 @@ public:
 
     USTATUS extract(const UModelIndex & index, UString & name, UByteArray & extracted, const UINT8 mode);
     USTATUS replace(const UModelIndex & index, UByteArray & data, const UINT8 mode);
+    // Replace an item with the matching item of another parsed image, as it is
+    USTATUS replaceWithItem(const UModelIndex & target, const TreeModel & donor, const UModelIndex & source);
 
     USTATUS remove(const UModelIndex & index);
     // Fill a file or section with the volume's empty byte, keeping its size and every offset

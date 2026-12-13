@@ -30,7 +30,10 @@
 #include <QStyledItemDelegate>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QHBoxLayout>
+#include <QPushButton>
 #include <QHash>
 #include <QItemSelection>
 #include <QSignalBlocker>
@@ -539,6 +542,7 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionInsertAfter, SIGNAL(triggered()), this, SLOT(insertAfter()));
     connect(ui->actionReplace, SIGNAL(triggered()), this, SLOT(replaceAsIs()));
     connect(ui->actionReplaceBody, SIGNAL(triggered()), this, SLOT(replaceBody()));
+    connect(ui->actionReplaceWithImage, SIGNAL(triggered()), this, SLOT(replaceWithImage()));
     connect(ui->actionRemove, SIGNAL(triggered()), this, SLOT(remove()));
     connect(ui->actionErase, SIGNAL(triggered()), this, SLOT(eraseItem()));
     connect(ui->actionRebuild, SIGNAL(triggered()), this, SLOT(rebuild()));
@@ -698,6 +702,7 @@ void UEFITool::init()
     ui->actionSaveImageFile->setEnabled(false);
     ui->actionVerifyImage->setEnabled(false);
     ui->actionErase->setEnabled(false);
+    ui->actionReplaceWithImage->setEnabled(false);
     ui->actionGoToBase->setEnabled(false);
     ui->actionGoToAddress->setEnabled(false);
     ui->actionExportDiscoveredKeys->setEnabled(false);
@@ -989,6 +994,7 @@ void UEFITool::populateUi(const QModelIndex & current)
         type == Types::Volume || type == Types::File || type == Types::Section || type == Types::Region;
     ui->actionRebuild->setEnabled(canRebuild);
     ui->actionReplace->setEnabled(canReplace);
+    ui->actionReplaceWithImage->setEnabled(canReplace);
     ui->actionReplaceBody->setEnabled(type == Types::File || type == Types::Section);
     ui->actionRemove->setEnabled(type == Types::File || type == Types::Section);
     ui->actionErase->setEnabled(type == Types::File || type == Types::Section);
@@ -1197,6 +1203,7 @@ void UEFITool::populateVirtualUi(const QModelIndex & current)
     ui->actionInsertAfter->setEnabled(false);
     ui->actionReplace->setEnabled(false);
     ui->actionReplaceBody->setEnabled(false);
+    ui->actionReplaceWithImage->setEnabled(false);
     ui->actionRemove->setEnabled(false);
     ui->actionErase->setEnabled(false);
     ui->actionRebuild->setEnabled(false);
@@ -1681,6 +1688,109 @@ void UEFITool::replaceAsIs()
 void UEFITool::replaceBody()
 {
     replace(REPLACE_MODE_BODY);
+}
+
+void UEFITool::replaceWithImage()
+{
+    QModelIndex target = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!target.isValid())
+        return;
+    const UINT8 targetType = model->type(target);
+    if (targetType != Types::Volume
+        && targetType != Types::File
+        && targetType != Types::Section
+        && targetType != Types::Region) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("This item can't be replaced"), QMessageBox::Ok);
+        return;
+    }
+
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Select the image to copy from"), openImageDir,
+        tr("Firmware images (*.bin *.rom *.fd *.cap *.scap *.bio *.wph *.dec);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("Can't open the donor image"), QMessageBox::Ok);
+        return;
+    }
+    const QByteArray bytes = inputFile.readAll();
+    inputFile.close();
+
+    TreeModel donorModel;
+    FfsParser donorParser(&donorModel);
+    (void)donorParser.parse(UByteArray(bytes.constData(), bytes.size()));
+    if (donorModel.rowCount() == 0) {
+        QMessageBox::critical(this, tr("Replacement failed"),
+                              tr("The donor image could not be parsed, or holds no items"), QMessageBox::Ok);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Copy an item from %1").arg(QFileInfo(path).fileName()));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QTreeView* donorTree = new QTreeView(&dialog);
+    donorTree->setModel(&donorModel);
+    donorTree->setSelectionBehavior(QAbstractItemView::SelectRows);
+    donorTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    donorTree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    donorTree->setUniformRowHeights(true);
+    donorTree->setAlternatingRowColors(true);
+    donorTree->expandToDepth(1);
+    layout->addWidget(donorTree);
+    QLabel* hint = new QLabel(
+        tr("Choose a %1 to copy. Items of another kind are not accepted.").arg(itemTypeToUString(targetType)),
+        &dialog);
+    layout->addWidget(hint);
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    QPushButton* okButton = buttons->button(QDialogButtonBox::Ok);
+    okButton->setEnabled(false);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(donorTree->selectionModel(), &QItemSelectionModel::currentChanged, &dialog,
+            [&donorModel, targetType, okButton](const QModelIndex & current, const QModelIndex &) {
+                okButton->setEnabled(current.isValid() && donorModel.type(current) == targetType);
+            });
+    layout->addWidget(buttons);
+    dialog.resize(760, 520);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const UModelIndex source = donorTree->currentIndex();
+    if (!source.isValid() || donorModel.type(source) != targetType)
+        return;
+
+    // The GUID or kind can differ even when the item type matches, and a technician should see that first
+    if (donorModel.subtype(source) != model->subtype(target)) {
+        const QMessageBox::StandardButton answer = QMessageBox::warning(
+            this, tr("Different item kind"),
+            tr("The donor item is \"%1\" (%2), the target is \"%3\" (%4).\n\nCopy it anyway?")
+                .arg(donorModel.name(source))
+                .arg(itemSubtypeToUString(donorModel.type(source), donorModel.subtype(source)))
+                .arg(model->name(target))
+                .arg(itemSubtypeToUString(model->type(target), model->subtype(target))),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+    }
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->replaceWithItem(target, donorModel, source);
+    if (result) {
+        QMessageBox::critical(this, tr("Replacement failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    const QModelIndex replaced = ffsOps->getLastReplacement();
+    if (replaced.isValid()) {
+        ui->structureTreeView->setCurrentIndex(replaced);
+        ui->structureTreeView->scrollTo(replaced, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(
+        tr("Copied from %1, the image is ready to be saved").arg(QFileInfo(path).fileName()), 5000);
+    imageEdited = true;
+    updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::replace(const UINT8 mode)

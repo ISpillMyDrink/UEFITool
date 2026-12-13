@@ -407,6 +407,7 @@
      <addaction name="actionRebuild"/>
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
+     <addaction name="actionReplaceWithImage"/>
     </widget>
     <widget class="QMenu" name="menuPaddingActions">
      <property name="title">
@@ -439,6 +440,7 @@
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
      <addaction name="actionReplaceBody"/>
+     <addaction name="actionReplaceWithImage"/>
     </widget>
     <widget class="QMenu" name="menuFileActions">
      <property name="title">
@@ -463,6 +465,7 @@
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
      <addaction name="actionReplaceBody"/>
+     <addaction name="actionReplaceWithImage"/>
      <addaction name="separator"/>
      <addaction name="actionRemove"/>
      <addaction name="actionErase"/>
@@ -491,6 +494,7 @@
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
      <addaction name="actionReplaceBody"/>
+     <addaction name="actionReplaceWithImage"/>
      <addaction name="separator"/>
      <addaction name="actionRemove"/>
      <addaction name="actionErase"/>
@@ -780,6 +784,14 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Backspace</string>
+   </property>
+  </action>
+  <action name="actionReplaceWithImage">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Replace with item from image...</string>
    </property>
   </action>
   <action name="actionReplaceBody">

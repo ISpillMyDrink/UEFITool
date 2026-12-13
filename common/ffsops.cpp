@@ -145,6 +145,18 @@ USTATUS FfsOperations::replace(const UModelIndex & index, UByteArray & data, con
     return rebuild(parent);
 }
 
+USTATUS FfsOperations::replaceWithItem(const UModelIndex & target, const TreeModel & donor,
+                                       const UModelIndex & source)
+{
+    // Both items have to exist and be of the same kind; a section is not a replacement for a file
+    if (!target.isValid() || !source.isValid() || model->type(target) != donor.type(source))
+        return U_INVALID_PARAMETER;
+    UByteArray data = donor.full(source);
+    if (data.isEmpty())
+        return U_INVALID_PARAMETER;
+    return replace(target, data, REPLACE_MODE_AS_IS);
+}
+
 USTATUS FfsOperations::remove(const UModelIndex & index)
 {
     // Sanity check

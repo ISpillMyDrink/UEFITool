@@ -1407,6 +1407,58 @@ TEST_CASE("A raw section holding several ACPI definition blocks parses all of th
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
+TEST_CASE("A file can be replaced with a file from another parsed image")
+{
+    const UByteArray donorImage = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'd'))))));
+    const UByteArray targetImage = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 't'))))));
+
+    TreeModel donorModel;
+    FfsParser donorParser(&donorModel);
+    REQUIRE(donorParser.parse(donorImage) == U_SUCCESS);
+    const UModelIndex donorFile = findItem(donorModel, Types::File, 0xFF);
+    REQUIRE(donorFile.isValid());
+
+    TreeModel targetModel;
+    FfsParser targetParser(&targetModel);
+    REQUIRE(targetParser.parse(targetImage) == U_SUCCESS);
+    const UModelIndex targetFile = findItem(targetModel, Types::File, 0xFF);
+    REQUIRE(targetFile.isValid());
+
+    FfsOperations operations(&targetModel);
+    REQUIRE(operations.replaceWithItem(targetFile, donorModel, donorFile) == U_SUCCESS);
+
+    FfsBuilder builder(&targetModel);
+    UByteArray built;
+    REQUIRE(builder.build(targetModel.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == targetImage.size());
+    CHECK(built.indexOf(UByteArray(32, 'd')) >= 0);
+    CHECK(built.indexOf(UByteArray(32, 't')) < 0);
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
+}
+
+TEST_CASE("Replacing an item with one of another kind from an image is refused")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex file = findItem(model, Types::File, 0xFF);
+    const UModelIndex section = findItem(model, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(file.isValid());
+    REQUIRE(section.isValid());
+
+    FfsOperations operations(&model);
+    CHECK(operations.replaceWithItem(file, model, section) == U_INVALID_PARAMETER);
+}
+
 TEST_CASE("Replacing a section inside a compressed volume recompresses it")
 {
     const std::string inner = ffsVolume(std::vector<std::string>(
