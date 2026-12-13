@@ -2962,6 +2962,16 @@ void UEFITool::readSettings()
         2, settings.value("tree/columnWidth2", ui->structureTreeView->columnWidth(2)).toInt());
     ui->structureTreeView->setColumnWidth(
         3, settings.value("tree/columnWidth3", ui->structureTreeView->columnWidth(3)).toInt());
+    ui->structureTreeView->setColumnWidth(
+        4, settings.value("tree/columnWidth4", ui->structureTreeView->columnWidth(4)).toInt());
+    if (virtualTreeView) {
+        const char* virtualWidths[] = { "virtualTree/columnWidth0", "virtualTree/columnWidth1",
+                                        "virtualTree/columnWidth2", "virtualTree/columnWidth3",
+                                        "virtualTree/columnWidth4" };
+        for (int i = 0; i < 5; i++)
+            virtualTreeView->setColumnWidth(
+                i, settings.value(virtualWidths[i], virtualTreeView->columnWidth(i)).toInt());
+    }
     markingEnabled = settings.value("tree/markingEnabled", true).toBool();
     ui->actionToggleBootGuardMarking->setChecked(markingEnabled);
     // Docks are locked unless the user unlocked them, so a stray drag can't take one apart from the others
@@ -3016,6 +3026,14 @@ void UEFITool::writeSettings()
     settings.setValue("tree/columnWidth1", ui->structureTreeView->columnWidth(1));
     settings.setValue("tree/columnWidth2", ui->structureTreeView->columnWidth(2));
     settings.setValue("tree/columnWidth3", ui->structureTreeView->columnWidth(3));
+    settings.setValue("tree/columnWidth4", ui->structureTreeView->columnWidth(4));
+    if (virtualTreeView) {
+        settings.setValue("virtualTree/columnWidth0", virtualTreeView->columnWidth(0));
+        settings.setValue("virtualTree/columnWidth1", virtualTreeView->columnWidth(1));
+        settings.setValue("virtualTree/columnWidth2", virtualTreeView->columnWidth(2));
+        settings.setValue("virtualTree/columnWidth3", virtualTreeView->columnWidth(3));
+        settings.setValue("virtualTree/columnWidth4", virtualTreeView->columnWidth(4));
+    }
     settings.setValue("tree/markingEnabled", markingEnabled);
     settings.setValue("mainWindow/docksLocked", ui->actionLockDocks->isChecked());
     settings.setValue("mainWindow/fontName", currentFont.family());

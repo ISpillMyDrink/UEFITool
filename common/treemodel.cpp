@@ -31,6 +31,13 @@ QVariant TreeModel::data(const UModelIndex & index, int role) const
             value += UString(" [changed]");
         return value.toLocal8Bit();
     }
+    else if (role == Qt::ToolTipRole) {
+        // A narrow tree cuts the name, so the tooltip carries the whole name and the text that follows it
+        UString value = item->data(index.column());
+        if (index.column() == 0 && !item->text().isEmpty())
+            value += UString(" ") + item->text();
+        return value.toLocal8Bit();
+    }
 #if defined(QT_GUI_LIB)
     else if (role == Qt::BackgroundRole) {
         if (markingEnabledFlag && marking(index) != BootGuardMarking::None) {
