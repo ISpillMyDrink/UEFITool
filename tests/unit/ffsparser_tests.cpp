@@ -49,6 +49,21 @@ static std::string ffsSection(const UINT8 type, const std::string & body)
 
 // A file with a GUID of 16 copies of one byte, a valid header checksum, no data checksum, and the state of a
 // valid file for erase polarity 1
+// An ACPI description table with a zero checksum, which the parser accepts as not set
+static std::string acpiTable(const std::string & signature, const std::string & body)
+{
+    std::string table(36, '\0');
+    table.replace(0, 4, signature);
+    put(table, 4, 36 + body.size(), 4);
+    table[8] = 2;
+    table.replace(10, 4, "TEST");
+    table.replace(16, 8, "TABLE123");
+    put(table, 24, 1, 4);
+    table.replace(28, 4, "INTL");
+    put(table, 32, 0x20240101, 4);
+    return table + body;
+}
+
 static std::string ffsFile(const UINT8 guidByte, const UINT8 type, const std::string & body)
 {
     std::string header(24, '\0');
@@ -1251,6 +1266,19 @@ TEST_CASE("Erasing a file keeps its size and every later offset")
     FfsParser builtParser(&builtModel);
     REQUIRE(builtParser.parse(built) == U_SUCCESS);
     CHECK(ParserInvariants(&builtModel).verify(built).empty());
+}
+
+TEST_CASE("A raw section holding several ACPI definition blocks parses all of them")
+{
+    const std::string tables = acpiTable("SSDT", std::string(24, 'a')) + acpiTable("SSDT", std::string(16, 'b'));
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, tables)))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::AcpiTable) == 2);
+    CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
 TEST_CASE("Replacing a section inside a compressed volume recompresses it")
