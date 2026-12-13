@@ -12,7 +12,7 @@ A file the Insyde flash tool (H2OFFT) writes, often with a `.fd` or `.bin` name,
 | Offset | Size | Field |
 |--------|------|-------|
 | 00h | 8 | signature `$_IFLASH` |
-| 08h | 8 | image tag: `BIOSIMG`, `ME_IMG`, `EC_IMG`, `PDT_IMG`, ... |
+| 08h | 8 | image tag: `BIOSIMG`, `ME_IMG`, `EC_IMG`, `PDT_IMG`, ..., padded to 8 bytes with `_` |
 | 10h | 4 | total size after the header: image and padding |
 | 14h | 4 | image size after the header |
 
@@ -21,8 +21,11 @@ follow one another at `18h + TotalSize`. A file with one image is a capsule item
 the padding as its tail; a file with several images, or bytes after the last one, gets a container capsule with
 one capsule item per image and a padding item for the rest.
 
-The `BIOSIMG` body is parsed as an image (an Intel image, an AMD image or a UEFI image with volumes), and
-`ME_IMG` as an ME region. Other tags stay raw and are extracted as they are.
+A tag is read with its `_` padding removed, so `_BIOSIMG` and `_DRV_IMG` are `BIOSIMG` and `DRV_IMG`. The
+`BIOSIMG` body is parsed as an image (an Intel image, an AMD image or a UEFI image with volumes), and `ME_IMG`
+as an ME region. A driver image such as `_DRV_IMG` can carry the real update inside its body: any other tag is
+scanned for the next `$_IFLASH` header, the bytes before it become padding, and the nested update is parsed as
+its own file. A package can therefore hold the BIOS, INI, EC and other images inside one driver image.
 
 ## AMI BIOS Guard PFAT
 
@@ -209,7 +212,8 @@ with a firmware extension that are not PFS or CAB are parsed as images.
   with `AMI_BIOS_GUARD_FLASH_CONFIGURATIONS`.
 - A block is accepted only when its script and data fit the file. The signature length is checked against the
   next block or the end of the data.
-- The iFlash sizes are checked against the file, and images have to start with `$_IFLASH` one after another.
+- The iFlash sizes are checked against the file, and images have to start with `$_IFLASH` one after another. A
+  nested update is only taken where a full header passes the same size checks, with a nesting limit.
 - A UCP starts with `@UAF`/`@HPU`, has a module after its first header, and its whole first module sums to zero.
   A module is accepted only when its size fits the update and its tag starts with `@`.
 
