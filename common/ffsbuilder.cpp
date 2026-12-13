@@ -603,6 +603,34 @@ USTATUS FfsBuilder::compress(const UByteArray & data, const UINT8 algorithm, UBy
         return U_SUCCESS;
     }
 
+    if (algorithm == COMPRESSION_ALGORITHM_ZLIB) {
+        uLongf destinationSize = compressBound((uLong)sourceSize);
+        output.resize(destinationSize);
+        const int status = compress2(output.data(), &destinationSize, source, sourceSize, Z_DEFAULT_COMPRESSION);
+        if (status != Z_OK)
+            return U_ZLIB_COMPRESSION_FAILED;
+        compressed = UByteArray(reinterpret_cast<const char*>(output.data()), (int)destinationSize);
+        return U_SUCCESS;
+    }
+
+    if (algorithm == COMPRESSION_ALGORITHM_GZIP) {
+        z_stream stream = { };
+        if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+            return U_GZIP_COMPRESSION_FAILED;
+        output.resize(deflateBound(&stream, sourceSize));
+        stream.next_in = const_cast<Bytef*>(source);
+        stream.avail_in = sourceSize;
+        stream.next_out = output.data();
+        stream.avail_out = (uInt)output.size();
+        const int status = deflate(&stream, Z_FINISH);
+        const uLong produced = stream.total_out;
+        (void)deflateEnd(&stream);
+        if (status != Z_STREAM_END)
+            return U_GZIP_COMPRESSION_FAILED;
+        compressed = UByteArray(reinterpret_cast<const char*>(output.data()), (int)produced);
+        return U_SUCCESS;
+    }
+
     if (algorithm == COMPRESSION_ALGORITHM_LZMA
         || algorithm == COMPRESSION_ALGORITHM_LZMAF86
         || algorithm == COMPRESSION_ALGORITHM_LZMA_INTEL_LEGACY) {
@@ -729,7 +757,9 @@ USTATUS FfsBuilder::buildSection(const UModelIndex & index, UByteArray & section
             || guid == EFI_GUIDED_SECTION_LZMA
             || guid == EFI_GUIDED_SECTION_LZMA_HP
             || guid == EFI_GUIDED_SECTION_LZMA_MS
-            || guid == EFI_GUIDED_SECTION_LZMAF86;
+            || guid == EFI_GUIDED_SECTION_LZMAF86
+            || guid == EFI_GUIDED_SECTION_GZIP
+            || guid == EFI_GUIDED_SECTION_ZLIB_AMD;
 
         if (model->compressed(index)) {
             UINT8 algorithm = COMPRESSION_ALGORITHM_NONE;
@@ -741,8 +771,13 @@ USTATUS FfsBuilder::buildSection(const UModelIndex & index, UByteArray & section
                 algorithm = COMPRESSION_ALGORITHM_LZMA;
             else if (guid == EFI_GUIDED_SECTION_LZMAF86)
                 algorithm = COMPRESSION_ALGORITHM_LZMAF86;
+            else if (guid == EFI_GUIDED_SECTION_GZIP)
+                algorithm = COMPRESSION_ALGORITHM_GZIP;
+            else if (guid == EFI_GUIDED_SECTION_ZLIB_AMD)
+                algorithm = COMPRESSION_ALGORITHM_ZLIB;
             else {
-                msg(UString("buildSection: rebuilding a section compressed by an unknown GUID is not supported"),
+                msg(UString(
+                        "buildSection: rebuilding a section compressed by an unsupported GUID is not supported"),
                     index);
                 return U_NOT_IMPLEMENTED;
             }
@@ -754,6 +789,17 @@ USTATUS FfsBuilder::buildSection(const UModelIndex & index, UByteArray & section
                 return result;
             }
             body = compressed;
+
+            // The AMD Zlib header carries the compressed size of the stream that follows it
+            if (guid == EFI_GUIDED_SECTION_ZLIB_AMD) {
+                if (header.size() < (UINT32)sizeof(EFI_AMD_ZLIB_SECTION_HEADER)) {
+                    msg(UString("buildSection: AMD Zlib section header is too short"), index);
+                    return U_INVALID_SECTION;
+                }
+                const UINT32 compressedSize = (UINT32)body.size();
+                memcpy(header.data() + header.size() - sizeof(EFI_AMD_ZLIB_SECTION_HEADER) + 0x14, &compressedSize,
+                       sizeof(compressedSize));
+            }
         }
 
         // A CRC32 section keeps the checksum of its data in the header

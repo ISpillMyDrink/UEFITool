@@ -47,6 +47,53 @@ static std::string ffsSection(const UINT8 type, const std::string & body)
     return section + body;
 }
 
+static std::string zlibData(const std::string & body)
+{
+    uLongf size = compressBound((uLong)body.size());
+    std::string compressed(size, '\0');
+    const int status =
+        compress2(reinterpret_cast<Bytef*>(&compressed[0]), &size, reinterpret_cast<const Bytef*>(body.data()),
+                  (uLong)body.size(), Z_DEFAULT_COMPRESSION);
+    if (status != Z_OK)
+        return std::string();
+    compressed.resize(size);
+    return compressed;
+}
+
+static std::string gzipData(const std::string & body)
+{
+    z_stream stream = { };
+    if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+        return std::string();
+    std::string compressed(deflateBound(&stream, (uLong)body.size()), '\0');
+    stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(body.data()));
+    stream.avail_in = (uInt)body.size();
+    stream.next_out = reinterpret_cast<Bytef*>(&compressed[0]);
+    stream.avail_out = (uInt)compressed.size();
+    const int status = deflate(&stream, Z_FINISH);
+    compressed.resize(stream.total_out);
+    (void)deflateEnd(&stream);
+    return status == Z_STREAM_END ? compressed : std::string();
+}
+
+// A GUIDed section compressed with one of the GUIDs the builder can rebuild
+static std::string compressedSection(const UByteArray & guid, const std::string & body, const bool amdHeader)
+{
+    const std::string compressed = amdHeader ? zlibData(body) : gzipData(body);
+    const UINT32 dataOffset = 4
+        + (UINT32)sizeof(EFI_GUID_DEFINED_SECTION)
+        + (amdHeader ? (UINT32)sizeof(EFI_AMD_ZLIB_SECTION_HEADER) : 0);
+    std::string section(dataOffset, '\0');
+    put(section, 0, dataOffset + compressed.size(), 3);
+    section[3] = (char)EFI_SECTION_GUID_DEFINED;
+    section.replace(4, 16, std::string(guid.constData(), guid.size()));
+    put(section, 20, 4 + sizeof(EFI_GUID_DEFINED_SECTION), 2); // DataOffset points past the GUID header
+    put(section, 22, EFI_GUIDED_SECTION_PROCESSING_REQUIRED, 2);
+    if (amdHeader)
+        put(section, 4 + sizeof(EFI_GUID_DEFINED_SECTION) + 0x14, compressed.size(), 4);
+    return section + compressed;
+}
+
 // A file with a GUID of 16 copies of one byte, a valid header checksum, no data checksum, and the state of a
 // valid file for erase polarity 1
 // An ACPI description table with a zero checksum, which the parser accepts as not set
@@ -1281,6 +1328,70 @@ TEST_CASE("A volume in the non-UEFI part of a file's section area is found")
     REQUIRE(parser.parse(image) == U_SUCCESS);
     CHECK(countItems(model, Types::Volume) == 2);
     CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A Zlib GUIDed section is recompressed after an edit")
+{
+    const std::string inner = ffsSection(EFI_SECTION_RAW, std::string(64, 'z'));
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, compressedSection(EFI_GUIDED_SECTION_ZLIB_AMD, inner, true)))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::Section) == 2);
+    const UModelIndex raw = findItem(model, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(raw.isValid());
+
+    FfsOperations operations(&model);
+    UByteArray replacement(64, 'q');
+    REQUIRE(operations.replace(raw, replacement, REPLACE_MODE_BODY) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built != image);
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(!hasMessage(builtParser, "compression failed"));
+    CHECK(!hasMessage(builtParser, "compressed size"));
+    const UModelIndex builtRaw = findItem(builtModel, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(builtRaw.isValid());
+    CHECK(builtModel.body(builtRaw) == replacement);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
+}
+
+TEST_CASE("A GZip GUIDed section is recompressed after an edit")
+{
+    const std::string inner = ffsSection(EFI_SECTION_RAW, std::string(64, 'g'));
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, compressedSection(EFI_GUIDED_SECTION_GZIP, inner, false)))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex raw = findItem(model, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(raw.isValid());
+
+    FfsOperations operations(&model);
+    UByteArray replacement(64, 'r');
+    REQUIRE(operations.replace(raw, replacement, REPLACE_MODE_BODY) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built != image);
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(!hasMessage(builtParser, "compression failed"));
+    const UModelIndex builtRaw = findItem(builtModel, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(builtRaw.isValid());
+    CHECK(builtModel.body(builtRaw) == replacement);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
 }
 
 TEST_CASE("A raw section holding several ACPI definition blocks parses all of them")
