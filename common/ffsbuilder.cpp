@@ -790,15 +790,15 @@ USTATUS FfsBuilder::buildSection(const UModelIndex & index, UByteArray & section
             }
             body = compressed;
 
-            // The AMD Zlib header carries the compressed size of the stream that follows it
+            // The AMD Zlib header follows the GUID header and carries the size of the stream after it
             if (guid == EFI_GUIDED_SECTION_ZLIB_AMD) {
-                if (header.size() < (UINT32)sizeof(EFI_AMD_ZLIB_SECTION_HEADER)) {
+                const UINT32 amdHeaderOffset = commonHeaderSize + (UINT32)sizeof(EFI_GUID_DEFINED_SECTION);
+                if ((UINT32)header.size() < amdHeaderOffset + (UINT32)sizeof(EFI_AMD_ZLIB_SECTION_HEADER)) {
                     msg(UString("buildSection: AMD Zlib section header is too short"), index);
                     return U_INVALID_SECTION;
                 }
                 const UINT32 compressedSize = (UINT32)body.size();
-                memcpy(header.data() + header.size() - sizeof(EFI_AMD_ZLIB_SECTION_HEADER) + 0x14, &compressedSize,
-                       sizeof(compressedSize));
+                memcpy(header.data() + amdHeaderOffset + 0x14, &compressedSize, sizeof(compressedSize));
             }
         }
 
