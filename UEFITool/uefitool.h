@@ -262,6 +262,8 @@ private slots:
     void refreshVirtualView();
     void scheduleVirtualRefresh();
     void extractVirtual();
+    void extractVirtualItem(const UINT8 mode);
+    void showRepairGuideForVirtualItem();
     void virtualContextMenu(const QPoint & position);
     void toggleVirtualOnlyChanges(bool enabled);
     bool verifyBuiltImage(const UByteArray & image, QString & failure);

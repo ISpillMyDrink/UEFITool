@@ -31,6 +31,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QItemSelection>
 #include <QSignalBlocker>
 #include <QLabel>
@@ -1147,6 +1148,16 @@ void UEFITool::populateVirtualUi(const QModelIndex & current)
     }
 }
 
+// Expanding or collapsing a proxy row and every row below it, for the virtual tree's context menu
+static void setExpandedRecursively(QTreeView* view, const QModelIndex & index, const bool expanded)
+{
+    if (!view || !index.isValid())
+        return;
+    view->setExpanded(index, expanded);
+    for (int i = 0; i < view->model()->rowCount(index); i++)
+        setExpandedRecursively(view, view->model()->index(i, 0, index), expanded);
+}
+
 void UEFITool::virtualContextMenu(const QPoint & position)
 {
     if (!virtualTreeView || !virtualModel || !virtualProxy)
@@ -1156,17 +1167,100 @@ void UEFITool::virtualContextMenu(const QPoint & position)
         return;
 
     virtualTreeView->setCurrentIndex(clicked);
-    UModelIndex source = virtualProxy->mapToSource(clicked);
+    const UModelIndex source = virtualProxy->mapToSource(clicked);
     UModelIndex image = source;
     while (image.isValid() && virtualModel->type(image) != Types::Image)
         image = image.parent();
 
+    // The same menu the physical item of this type has, with the actions that need the physical bytes disabled.
+    // Extraction works on the virtual item, so the assembled image can still leave the tool
     QMenu menu(this);
-    QAction* extract = menu.addAction(tr("Extract image..."));
-    extract->setEnabled(image.isValid());
+    QAction* extractImage = menu.addAction(tr("Extract image..."));
+    extractImage->setEnabled(image.isValid());
+    menu.addSeparator();
+
+    QMenu* physicalMenu = nullptr;
+    switch (virtualModel->type(source)) {
+        case Types::Capsule:                   physicalMenu = ui->menuCapsuleActions; break;
+        case Types::Image:                     physicalMenu = ui->menuImageActions; break;
+        case Types::Region:
+        case Types::DirectoryRegion:
+        case Types::PspFile:                   physicalMenu = ui->menuRegionActions; break;
+        case Types::Padding:                   physicalMenu = ui->menuPaddingActions; break;
+        case Types::Volume:                    physicalMenu = ui->menuVolumeActions; break;
+        case Types::File:                      physicalMenu = ui->menuFileActions; break;
+        case Types::Section:                   physicalMenu = ui->menuSectionActions; break;
+        case Types::VssStore:
+        case Types::Vss2Store:
+        case Types::FdcStore:
+        case Types::SysFStore:
+        case Types::EvsaStore:
+        case Types::FtwStore:
+        case Types::PhoenixFlashMapStore:
+        case Types::InsydeFlashDeviceMapStore:
+        case Types::DellDvarStore:
+        case Types::NvarGuidStore:
+        case Types::CmdbStore:
+        case Types::FptStore:
+        case Types::CpdStore:
+        case Types::BpdtStore:                 physicalMenu = ui->menuStoreActions; break;
+        case Types::FreeSpace:                 break;
+        default:                               physicalMenu = ui->menuEntryActions; break;
+    }
+
+    QHash<QAction*, QAction*> originals;
+    if (physicalMenu) {
+        const QList<QAction*> actions = physicalMenu->actions();
+        for (QAction* action : actions) {
+            if (!action || action->isSeparator()) {
+                menu.addSeparator();
+                continue;
+            }
+            QAction* clone = menu.addAction(action->text());
+            const bool extraction = action == ui->actionExtract
+                || action == ui->actionExtractBody
+                || action == ui->actionExtractUncompressed;
+            clone->setEnabled(extraction);
+            originals.insert(clone, action);
+        }
+    }
+
+    menu.addSeparator();
+    QAction* copyName = menu.addAction(tr("Copy item name"));
+    copyName->setEnabled(!virtualModel->name(source).isEmpty());
+    QAction* expand = menu.addAction(tr("Expand item recursively"));
+    expand->setEnabled(virtualModel->rowCount(source) > 0);
+    QAction* collapse = menu.addAction(tr("Collapse item recursively"));
+    collapse->setEnabled(virtualModel->rowCount(source) > 0);
+    QAction* guide = menu.addAction(tr("UEFI Repair Guide for this item"));
+
     QAction* chosen = menu.exec(virtualTreeView->viewport()->mapToGlobal(position));
-    if (chosen == extract)
+    if (!chosen)
+        return;
+    if (chosen == extractImage) {
         extractVirtual();
+        return;
+    }
+    if (chosen == copyName) {
+        QApplication::clipboard()->setText(virtualModel->name(source));
+        return;
+    }
+    if (chosen == expand || chosen == collapse) {
+        setExpandedRecursively(virtualTreeView, clicked, chosen == expand);
+        return;
+    }
+    if (chosen == guide) {
+        showRepairGuideForVirtualItem();
+        return;
+    }
+
+    const QAction* original = originals.value(chosen);
+    if (original == ui->actionExtract)
+        extractVirtualItem(EXTRACT_MODE_AS_IS);
+    else if (original == ui->actionExtractBody)
+        extractVirtualItem(EXTRACT_MODE_BODY);
+    else if (original == ui->actionExtractUncompressed)
+        extractVirtualItem(EXTRACT_MODE_UNCOMPRESSED);
 }
 
 void UEFITool::extractVirtual()
@@ -1179,20 +1273,38 @@ void UEFITool::extractVirtual()
     if (!index.isValid())
         return;
 
-    UByteArray data = virtualModel->subtype(index) == Subtypes::VirtualImage
-        ? virtualModel->uncompressedData(index)
-        : virtualModel->body(index);
-    if (data.isEmpty()) {
+    const QModelIndex proxyIndex = virtualProxy->mapFromSource(index);
+    if (proxyIndex.isValid())
+        virtualTreeView->setCurrentIndex(proxyIndex);
+    extractVirtualItem(EXTRACT_MODE_AS_IS);
+}
+
+void UEFITool::extractVirtualItem(const UINT8 mode)
+{
+    if (!virtualTreeView || !virtualModel || !virtualProxy)
+        return;
+    const UModelIndex index = virtualProxy->mapToSource(virtualTreeView->currentIndex());
+    if (!index.isValid())
+        return;
+
+    UByteArray data;
+    if (mode == EXTRACT_MODE_AS_IS)
+        data = virtualModel->full(index);
+    else if (mode == EXTRACT_MODE_BODY)
+        data = virtualModel->body(index);
+    else if (mode == EXTRACT_MODE_UNCOMPRESSED)
         data = virtualModel->uncompressedData(index);
-        if (data.isEmpty())
-            return;
-    }
+    // A derived image has no bytes of its own, only the assembled ones
+    if (data.isEmpty())
+        data = virtualModel->uncompressedData(index);
+    if (data.isEmpty())
+        return;
 
     UString name = virtualModel->name(index);
     if (!virtualModel->text(index).isEmpty())
         name += UString("_") + virtualModel->text(index);
 
-    QString fileName = QFileDialog::getSaveFileName(this, tr("Extract flashable image"),
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Extract virtual item"),
                                                     QDir(currentDir).filePath(name + UString(".bin")),
                                                     tr("Firmware images (*.bin *.rom *.fd *.cap);;All files (*)"));
     if (fileName.isEmpty())
@@ -1205,6 +1317,20 @@ void UEFITool::extractVirtual()
     }
     file.write(reinterpret_cast<const char*>(data.constData()), data.size());
     file.close();
+}
+
+void UEFITool::showRepairGuideForVirtualItem()
+{
+    if (!virtualTreeView || !virtualModel || !virtualProxy)
+        return;
+    const UModelIndex index = virtualProxy->mapToSource(virtualTreeView->currentIndex());
+    RepairGuideDialog dialog(this);
+    if (index.isValid()) {
+        const RepairGuideTopic* topic = repairGuideTopicForItem(*virtualModel, index);
+        if (topic)
+            dialog.showTopic(topic->id);
+    }
+    dialog.exec();
 }
 
 void UEFITool::search()
