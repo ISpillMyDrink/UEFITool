@@ -611,6 +611,63 @@ static UModelIndex findItem(const TreeModel & model, const UINT8 type, const UIN
     return UModelIndex();
 }
 
+// One 4 KB GbE bank with an NVM area at its start, a valid checksum and the given last MAC byte
+static std::string gbeBank(const UINT8 macLast)
+{
+    std::string bank(0x800, '\0');
+    const UINT8 mac[6] = { 0x00, 0x11, 0x22, 0x33, 0x44, macLast };
+    bank.replace(0, sizeof(mac), std::string(mac, mac + sizeof(mac)));
+    bank[0x0A] = 0x21; // Version 1.2
+    bank[0x0B] = 0x01;
+    put(bank, 0x1A, 0x15B8, 2); // Device ID of an I219-V
+    UINT16 sum = 0;
+    for (size_t i = 0; i < 0x7E; i += 2)
+        sum = (UINT16)(sum + ((UINT8)bank[i] | ((UINT8)bank[i + 1] << 8)));
+    put(bank, 0x7E, (UINT16)(0xBABA - sum), 2);
+    return bank;
+}
+
+// A 12 KB Intel image with a descriptor, a GbE region with two banks and a BIOS region with a volume
+static std::string intelImageWithGbeRegion()
+{
+    std::string image(0x3000, '\xFF');
+    image.replace(0x10, 4, "\x5A\xA5\xF0\x0F", 4); // Descriptor signature
+    // FLMAP0: component base 3, region base 0x54, two regions. FLMAP1: master base 4
+    put(image, 0x14, 3 | (0x54 << 16) | (2 << 24), 4);
+    put(image, 0x18, 4, 4);
+    // Region section at 0x540: descriptor 0, BIOS 2, GbE 1, one 4 KB block each
+    put(image, 0x540, 0, 2);
+    put(image, 0x544, 2, 2);
+    put(image, 0x546, 2, 2);
+    put(image, 0x54C, 1, 2);
+    put(image, 0x54E, 1, 2);
+    std::string invalidBank = gbeBank(0x66);
+    put(invalidBank, 0x7E, 0, 2); // The unchanged checksum word no longer balances the other one
+    image.replace(0x1000, 0x1000, gbeBank(0x55) + invalidBank);
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    image.replace(0x2000, bios.size(), bios);
+    return image;
+}
+
+TEST_CASE("A GbE region reports its NVM banks and controller")
+{
+    const UByteArray image = toBytes(intelImageWithGbeRegion());
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex gbe = findItem(model, Types::Region, Subtypes::GbeRegion);
+    REQUIRE(gbe.isValid());
+    const std::string info = str(model.info(gbe));
+    CHECK(info.find("Device ID: 15B8h (I219-V)") != std::string::npos);
+    CHECK(info.find("Bank 0: checksum word") != std::string::npos);
+    CHECK(info.find("Bank 1: checksum word") != std::string::npos);
+    CHECK(info.find("invalid, should be BABAh") != std::string::npos);
+    CHECK(hasMessage(parser, "NVM bank 1 checksum is invalid"));
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
 TEST_CASE("A region without a parser of its own can be replaced")
 {
     const UByteArray image = toBytes(intelImageWithEcRegion());

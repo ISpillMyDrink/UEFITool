@@ -3488,6 +3488,37 @@ USTATUS FfsParser::parseIntelImage(const UByteArray & intelImage, const UINT32 l
     return parseResult;
 }
 
+// The LAN controller a GbE NVM device ID names, for the common Intel PHYs. Vendor ID 8086h is implicit
+static const char* gbeControllerName(const UINT16 deviceId)
+{
+    switch (deviceId) {
+        case 0x10EA: return "82577LM";
+        case 0x10EB: return "82577LC";
+        case 0x10EF: return "82578DM";
+        case 0x10F0: return "82578DC";
+        case 0x1502: return "82579LM";
+        case 0x1503: return "82579V";
+        case 0x153A: return "I217-LM";
+        case 0x153B: return "I217-V";
+        case 0x1559: return "I218-V";
+        case 0x155A: return "I218-LM";
+        case 0x15A0: return "I218-LM";
+        case 0x15A1: return "I218-V";
+        case 0x15A2: return "I218-LM";
+        case 0x15A3: return "I218-V";
+        case 0x156F: return "I219-LM";
+        case 0x1570: return "I219-V";
+        case 0x15B7: return "I219-LM";
+        case 0x15B8: return "I219-V";
+        case 0x15B9: return "I219-LM";
+        case 0x15D6: return "I219-V";
+        case 0x15D7: return "I219-LM";
+        case 0x15D8: return "I219-V";
+        case 0x15E3: return "I219-LM";
+        default:     return NULL;
+    }
+}
+
 USTATUS FfsParser::parseGbeRegion(const UByteArray & gbe, const UINT32 localOffset, const UModelIndex & parent,
                                   UModelIndex & index)
 {
@@ -3500,15 +3531,87 @@ USTATUS FfsParser::parseGbeRegion(const UByteArray & gbe, const UINT32 localOffs
     if (!reader.read(0, mac) || !reader.read(GBE_VERSION_OFFSET, version))
         return U_INVALID_REGION;
 
+    // A GbE region is two equal NVM banks, each with a 128-byte checksummed area at its start; a size that
+    // can't hold two banks is one bank
+    const UINT32 bankSize = (UINT32)gbe.size() / 2;
+    const bool twoBanks = bankSize >= GBE_NVM_BANK_SIZE;
+    const UINT32 bankCount = twoBanks ? 2 : 1;
+
     // Get info
     UString name("GbE region");
     UString info =
         usprintf("MAC: %02X:%02X:%02X:%02X:%02X:%02X\nVersion: %u.%u", mac.vendor[0], mac.vendor[1], mac.vendor[2],
                  mac.device[0], mac.device[1], mac.device[2], version.major, version.minor);
 
+    // Read the fields and the checksum of each bank
+    UINT16 bankSums[2] = { 0, 0 };
+    bool bankValidity[2] = { false, false };
+    GBE_MAC_ADDRESS bankMacs[2] = { };
+    bool validBank = false;
+    for (UINT32 bank = 0; bank < bankCount; bank++) {
+        const UINT32 bankOffset = twoBanks ? bank * bankSize : 0;
+        const UByteArray bankData = gbe.mid(bankOffset, GBE_NVM_BANK_SIZE);
+        const ByteReader bankReader(bankData);
+        UINT16 deviceId = 0;
+        if (!bankReader.read(0, bankMacs[bank]) || !bankReader.read(GBE_NVM_DEVICE_ID_OFFSET, deviceId))
+            continue;
+
+        UINT16 checksumWord = 0;
+        for (UINT32 word = 0; word < GBE_NVM_BANK_SIZE / 2; word++) {
+            UINT16 value = 0;
+            if (!bankReader.read(word * 2, value))
+                break;
+            bankSums[bank] = (UINT16)(bankSums[bank] + value);
+        }
+        (void)bankReader.read(GBE_NVM_CHECKSUM_OFFSET, checksumWord);
+        bankValidity[bank] = bankSums[bank] == GBE_NVM_CHECKSUM;
+        validBank = validBank || bankValidity[bank];
+
+        const char* controller = gbeControllerName(deviceId);
+        if (bank == 0) {
+            info += usprintf("\nDevice ID: %04Xh", deviceId);
+            if (controller)
+                info += UString(" (") + UString(controller) + UString(")");
+        }
+        info += usprintf("\nBank %u: checksum word %04Xh, sum %04Xh, ", bank, checksumWord, bankSums[bank])
+            + (bankValidity[bank] ? UString("valid") : usprintf("invalid, should be %04Xh", GBE_NVM_CHECKSUM));
+
+        // The MAC of a bank is the identity a replacement has to carry
+        if (bank > 0
+            && (bankMacs[bank].vendor[0] != mac.vendor[0]
+                || bankMacs[bank].vendor[1] != mac.vendor[1]
+                || bankMacs[bank].vendor[2] != mac.vendor[2]
+                || bankMacs[bank].device[0] != mac.device[0]
+                || bankMacs[bank].device[1] != mac.device[1]
+                || bankMacs[bank].device[2] != mac.device[2]))
+            info += usprintf("\nBank %u MAC: %02X:%02X:%02X:%02X:%02X:%02X", bank, bankMacs[bank].vendor[0],
+                             bankMacs[bank].vendor[1], bankMacs[bank].vendor[2], bankMacs[bank].device[0],
+                             bankMacs[bank].device[1], bankMacs[bank].device[2]);
+    }
+
     // Add tree item
     index = model->addItem(localOffset, Types::Region, Subtypes::GbeRegion, name, UString(), info, UByteArray(),
                            gbe, UByteArray(), Fixed, parent);
+
+    // Show the failures a technician has to fix before flashing
+    if (mac.vendor[0] == 0x88
+        && mac.vendor[1] == 0x88
+        && mac.vendor[2] == 0x88
+        && mac.device[0] == 0x88
+        && mac.device[1] == 0x87
+        && mac.device[2] == 0x88)
+        msg(usprintf("%s: Intel placeholder MAC 88:88:88:88:87:88 found, the NIC will lose its address",
+                     __FUNCTION__),
+            index);
+    if (!validBank)
+        msg(usprintf("%s: no NVM bank has a valid checksum, Linux will refuse the NIC", __FUNCTION__), index);
+    else {
+        for (UINT32 bank = 0; bank < bankCount; bank++) {
+            if (!bankValidity[bank])
+                msg(usprintf("%s: NVM bank %u checksum is invalid, the other bank is in use", __FUNCTION__, bank),
+                    index);
+        }
+    }
 
     return U_SUCCESS;
 }
