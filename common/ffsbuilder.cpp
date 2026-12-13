@@ -375,6 +375,10 @@ USTATUS FfsBuilder::buildVolume(const UModelIndex & index, UByteArray & volume)
         const UModelIndex child = model->index(i, 0, index);
         const UINT8 type = model->type(child);
 
+        // An inserted file before the Volume Top File moves it, so the volume refuses the edit below
+        if (model->action(child) == Actions::Insert && !sawVtf)
+            layoutChanged = true;
+
         // A Volume Top File is called at a fixed address, so the files before it must keep their sizes
         if (isVolumeTopFile(model, child)) {
             hasVtf = true;
@@ -485,7 +489,7 @@ USTATUS FfsBuilder::buildFile(const UModelIndex & index, UByteArray & file)
     }
     else if (action == Actions::Erase)
         return erase(index, file);
-    else if (action != Actions::Rebuild && action != Actions::Replace) {
+    else if (action != Actions::Rebuild && action != Actions::Replace && action != Actions::Insert) {
         msg(UString("buildFile: unexpected action ") + actionTypeToUString(action), index);
         return U_NOT_IMPLEMENTED;
     }

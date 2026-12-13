@@ -36,6 +36,9 @@ public:
     USTATUS replace(const UModelIndex & index, UByteArray & data, const UINT8 mode);
     // Replace an item with the matching item of another parsed image, as it is
     USTATUS replaceWithItem(const UModelIndex & target, const TreeModel & donor, const UModelIndex & source);
+    // Insert an FFS file into a volume, before a reference item or before its trailing free space
+    USTATUS insertFile(const UModelIndex & volume, const UByteArray & data, const UINT8 mode,
+                       const UModelIndex & reference = UModelIndex());
 
     USTATUS remove(const UModelIndex & index);
     // Fill a file or section with the volume's empty byte, keeping its size and every offset

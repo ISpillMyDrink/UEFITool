@@ -703,6 +703,9 @@ void UEFITool::init()
     ui->actionVerifyImage->setEnabled(false);
     ui->actionErase->setEnabled(false);
     ui->actionReplaceWithImage->setEnabled(false);
+    ui->actionInsertInto->setEnabled(false);
+    ui->actionInsertBefore->setEnabled(false);
+    ui->actionInsertAfter->setEnabled(false);
     ui->actionGoToBase->setEnabled(false);
     ui->actionGoToAddress->setEnabled(false);
     ui->actionExportDiscoveredKeys->setEnabled(false);
@@ -992,6 +995,11 @@ void UEFITool::populateUi(const QModelIndex & current)
         || type == Types::Capsule;
     const bool canReplace =
         type == Types::Volume || type == Types::File || type == Types::Section || type == Types::Region;
+    const bool canInsertSibling =
+        type == Types::File && current.parent().isValid() && model->type(current.parent()) == Types::Volume;
+    ui->actionInsertInto->setEnabled(type == Types::Volume);
+    ui->actionInsertBefore->setEnabled(canInsertSibling);
+    ui->actionInsertAfter->setEnabled(canInsertSibling);
     ui->actionRebuild->setEnabled(canRebuild);
     ui->actionReplace->setEnabled(canReplace);
     ui->actionReplaceWithImage->setEnabled(canReplace);
@@ -1662,7 +1670,66 @@ void UEFITool::goToData()
 
 void UEFITool::insert(const UINT8 mode)
 {
-    U_UNUSED_PARAMETER(mode);
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
+
+    UModelIndex volume;
+    UModelIndex reference;
+    if (mode == CREATE_MODE_PREPEND) {
+        if (model->type(index) != Types::Volume) {
+            QMessageBox::critical(this, tr("Insert failed"), tr("Select a volume to insert a file into"),
+                                  QMessageBox::Ok);
+            return;
+        }
+        volume = index;
+    }
+    else {
+        if (model->type(index) != Types::File
+            || !index.parent().isValid()
+            || model->type(index.parent()) != Types::Volume) {
+            QMessageBox::critical(this, tr("Insert failed"),
+                                  tr("Select a file in a volume to insert before or after it"), QMessageBox::Ok);
+            return;
+        }
+        volume = index.parent();
+        reference = index;
+    }
+
+    const QString path = QFileDialog::getOpenFileName(this, tr("Select the FFS file to insert"), extractDir,
+                                                      tr("FFS files (*.ffs *.bin *.rom *.fd);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Insert failed"), tr("Can't open the file to insert"), QMessageBox::Ok);
+        return;
+    }
+    const QByteArray bytes = inputFile.readAll();
+    inputFile.close();
+    if (bytes.isEmpty()) {
+        QMessageBox::critical(this, tr("Insert failed"), tr("The file to insert is empty"), QMessageBox::Ok);
+        return;
+    }
+
+    UByteArray data(bytes.constData(), bytes.size());
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->insertFile(volume, data, mode, reference);
+    if (result) {
+        QMessageBox::critical(this, tr("Insert failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    extractDir = QFileInfo(path).absolutePath();
+    const QModelIndex inserted = ffsOps->getLastReplacement();
+    if (inserted.isValid()) {
+        ui->structureTreeView->setCurrentIndex(inserted);
+        ui->structureTreeView->scrollTo(inserted, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(tr("Inserted, the volume free space absorbed it"), 5000);
+    imageEdited = true;
+    updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::insertInto()

@@ -109,6 +109,11 @@ int main(int argc, char** argv)
     std::printf("hex patch button: %s\n", tool.findChild<QPushButton*>("hexApplyButton") ? "yes" : "no");
     QAction* replaceWithImage = tool.findChild<QAction*>("actionReplaceWithImage");
     std::printf("cross-image replace action: %s\n", replaceWithImage ? "yes" : "no");
+    QAction* insertInto = tool.findChild<QAction*>("actionInsertInto");
+    QAction* insertBefore = tool.findChild<QAction*>("actionInsertBefore");
+    QAction* insertAfter = tool.findChild<QAction*>("actionInsertAfter");
+    std::printf("insert actions: %s\n",
+                insertInto && insertBefore && insertAfter ? "yes" : "no");
     const QAbstractItemModel* model = virtualView->model();
     const int initialRoots = model->rowCount();
     std::printf("virtual roots: %d\n", initialRoots);
@@ -145,6 +150,14 @@ int main(int argc, char** argv)
         QAction* rebuild = tool.findChild<QAction*>("actionRebuild");
         std::printf("physical selection re-enables Rebuild: %s\n",
                     rebuild && rebuild->isEnabled() ? "yes" : "no");
+        const UModelIndex file = findFile(*physicalModel, QModelIndex());
+        if (file.isValid()) {
+            physical->setCurrentIndex(file);
+            QCoreApplication::processEvents();
+            std::printf("physical file enables insert before/after: %s/%s\n",
+                        insertBefore && insertBefore->isEnabled() ? "yes" : "no",
+                        insertAfter && insertAfter->isEnabled() ? "yes" : "no");
+        }
     }
     QCheckBox* onlyChanges = tool.findChild<QCheckBox*>("virtualOnlyChanges");
     if (onlyChanges) {

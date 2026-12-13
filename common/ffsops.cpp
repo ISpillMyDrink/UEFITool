@@ -157,6 +157,54 @@ USTATUS FfsOperations::replaceWithItem(const UModelIndex & target, const TreeMod
     return replace(target, data, REPLACE_MODE_AS_IS);
 }
 
+USTATUS FfsOperations::insertFile(const UModelIndex & volume, const UByteArray & data, const UINT8 mode,
+                                  const UModelIndex & reference)
+{
+    // The file goes into a volume, before a file already in it or before the free space at its end
+    if (!volume.isValid() || model->type(volume) != Types::Volume || data.isEmpty())
+        return U_INVALID_PARAMETER;
+
+    UModelIndex before;
+    if (mode == CREATE_MODE_PREPEND) {
+        if (model->rowCount(volume) > 0) {
+            const UModelIndex last = model->index(model->rowCount(volume) - 1, 0, volume);
+            if (model->type(last) == Types::FreeSpace)
+                before = last;
+        }
+    }
+    else if (mode == CREATE_MODE_BEFORE || mode == CREATE_MODE_AFTER) {
+        if (!reference.isValid() || reference.parent() != volume)
+            return U_INVALID_PARAMETER;
+        if (mode == CREATE_MODE_BEFORE)
+            before = reference;
+        else if (reference.row() + 1 < model->rowCount(volume))
+            before = model->index(reference.row() + 1, 0, volume);
+    }
+    else {
+        return U_INVALID_PARAMETER;
+    }
+
+    const UINT32 offset = before.isValid() ? model->offset(before) : (UINT32)model->bodySize(volume);
+    model->setInsertionPoint(before);
+    FfsParser parser(model);
+    UModelIndex newIndex;
+    USTATUS result = parser.parseFileHeader(data, offset, volume, newIndex);
+    if (result == U_SUCCESS)
+        result = parser.parseFileBody(newIndex);
+    model->setInsertionPoint(UModelIndex());
+
+    if (result || !newIndex.isValid()) {
+        if (newIndex.isValid())
+            model->setAction(newIndex, Actions::Remove);
+        return result ? result : U_ITEM_NOT_FOUND;
+    }
+
+    // The builder includes inserted items in place, and the volume absorbs them in its free space
+    model->setAction(newIndex, Actions::Insert);
+    lastReplacement = newIndex;
+    return rebuild(volume);
+}
+
 USTATUS FfsOperations::remove(const UModelIndex & index)
 {
     // Sanity check
