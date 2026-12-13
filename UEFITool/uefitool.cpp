@@ -124,6 +124,17 @@ static int countKeptItems(const TreeModel* tree, const QModelIndex & index)
     return count;
 }
 
+static bool hasItemType(const TreeModel & tree, const UModelIndex & index, const UINT8 type)
+{
+    if (index.isValid() && tree.type(index) == type)
+        return true;
+    for (int i = 0; i < tree.rowCount(index); i++) {
+        if (hasItemType(tree, tree.index(i, 0, index), type))
+            return true;
+    }
+    return false;
+}
+
 static int countAllItems(const TreeModel* tree, const QModelIndex & index)
 {
     if (!index.isValid())
@@ -1023,7 +1034,14 @@ void UEFITool::refreshVirtualView()
         FfsParser candidateParser(&candidateModel);
         candidateParser.setVirtualViews(true);
         (void)candidateParser.parse(derivedImages[i].data);
-        if (candidateModel.rowCount() == 0 || candidateModel.type(candidateModel.index(0, 0)) != Types::Image)
+        if (candidateModel.rowCount() == 0)
+            continue;
+        const UModelIndex candidateRoot = candidateModel.index(0, 0);
+        if (candidateModel.type(candidateRoot) != Types::Image)
+            continue;
+        // A generic image with no volume is not firmware, it is a utility or a data file a container held
+        if (candidateModel.subtype(candidateRoot) == Subtypes::UefiImage
+            && !hasItemType(candidateModel, candidateRoot, Types::Volume))
             continue;
 
         const int before = virtualModel->rowCount();
@@ -2351,6 +2369,16 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
 
     // Update menu
     updateRecentFilesMenu(currentPath);
+
+    // Open the physical tree down to the first parsed image, which in a vendor container or an installer
+    // wrapper can be several items deep, so the firmware is visible without hunting for it
+    std::vector<FlashableImage> physicalImages;
+    for (int i = 0; i < model->rowCount(); i++)
+        collectFlashableImages(*model, model->index(i, 0), physicalImages);
+    for (size_t i = 0; i < physicalImages.size(); i++) {
+        for (QModelIndex current = physicalImages[i].index; current.isValid(); current = current.parent())
+            ui->structureTreeView->expand(current);
+    }
 
     QModelIndex root = model->index(0, 0, QModelIndex());
     ui->structureTreeView->selectionModel()->select(

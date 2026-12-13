@@ -598,6 +598,29 @@ TEST_CASE("An Insyde iFlash file with several images keeps each one under the up
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
+TEST_CASE("An iFlash driver image that carries an update has its images parsed")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const std::string update = iflashImage("_BIOSIMG", bios, 0);
+    const UByteArray image = toBytes(iflashImage("_DRV_IMG", std::string(32, 'd') + update, 0));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::Volume) == 1);
+    CHECK(countItems(model, Types::File) == 1);
+    // The outer tag loses its padding, and the image inside the driver reaches the tree as a BIOSIMG
+    bool foundNested = false;
+    for (int i = 0; i < model.rowCount(); i++) {
+        const UModelIndex root = model.index(i, 0);
+        if (model.text(root) == "DRV_IMG")
+            foundNested = model.rowCount(root) == 2;
+    }
+    CHECK(foundNested);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
 static UModelIndex findItem(const TreeModel & model, const UINT8 type, const UINT8 subtype,
                             const UModelIndex & index = UModelIndex())
 {

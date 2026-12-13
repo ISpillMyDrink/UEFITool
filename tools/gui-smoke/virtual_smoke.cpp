@@ -53,6 +53,18 @@ static int countRows(const QAbstractItemModel & model, const QModelIndex & paren
     return count;
 }
 
+static UModelIndex findText(const TreeModel & model, const UModelIndex & parent, const QString & text)
+{
+    if (parent.isValid() && model.text(parent) == text)
+        return parent;
+    for (int i = 0; i < model.rowCount(parent); i++) {
+        const UModelIndex found = findText(model, model.index(i, 0, parent), text);
+        if (found.isValid())
+            return found;
+    }
+    return UModelIndex();
+}
+
 static UModelIndex findFile(const TreeModel & model, const UModelIndex & parent)
 {
     if (parent.isValid() && model.type(parent) == Types::File && model.bodySize(parent) > 16)
@@ -82,6 +94,13 @@ int main(int argc, char** argv)
         return 3;
 
     std::printf("physical roots: %d\n", physical->model()->rowCount());
+    TreeModel* physicalModel = static_cast<TreeModel*>(physical->model());
+    const UModelIndex nestedImage = findText(*physicalModel, QModelIndex(), "BIOSIMG");
+    if (nestedImage.isValid())
+        std::printf("physical expands to iFlash image: %s\n", physical->isExpanded(nestedImage) ? "yes" : "no");
+    else
+        std::printf("physical root expanded: %s\n",
+                    physical->isExpanded(physical->model()->index(0, 0)) ? "yes" : "no");
     std::printf("extract button removed: %s\n",
                 tool.findChild<QWidget*>("virtualExtractButton") ? "no" : "yes");
     std::printf("virtual context menu: %s\n",

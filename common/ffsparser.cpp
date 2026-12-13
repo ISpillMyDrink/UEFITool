@@ -591,6 +591,17 @@ static UString asciiField(const UINT8* data, const size_t size)
     return uFromLatin1(reinterpret_cast<const char*>(data), length);
 }
 
+// iFlash pads a tag to its eight bytes with underscores, sometimes on both sides, so _BIOSIMG and BIOSIMG are
+// the same image kind
+static UString trimTagPadding(UString tag)
+{
+    while (tag.length() > 0 && tag[0] == '_')
+        tag = tag.mid(1, tag.length() - 1);
+    while (tag.length() > 0 && tag[tag.length() - 1] == '_')
+        tag = tag.left(tag.length() - 1);
+    return tag;
+}
+
 // The files a PFAT header text names, each with the number of blocks it takes
 struct PFAT_FILE_INFO {
     std::string name;
@@ -672,6 +683,9 @@ static bool pfatBlockHeaderAt(const UByteArray & buffer, const UINT32 offset, IN
 USTATUS FfsParser::parseInsydeIflash(const UByteArray & buffer, const UINT32 localOffset,
                                      const UModelIndex & parent, UModelIndex & index)
 {
+    if (parent.isValid() && nestedTooDeep(parent))
+        return U_SUCCESS;
+
     // Read the first image header, and the ones that follow it at their declared sizes
     struct IFLASH_IMAGE {
         UINT32 offset;
@@ -724,7 +738,7 @@ USTATUS FfsParser::parseInsydeIflash(const UByteArray & buffer, const UINT32 loc
         const UByteArray body = buffer.mid(image.offset + INSYDE_IFLASH_HEADER_SIZE, image.header.ImageSize);
         const UByteArray tail = buffer.mid(image.offset + INSYDE_IFLASH_HEADER_SIZE + image.header.ImageSize,
                                            image.header.TotalSize - image.header.ImageSize);
-        const UString tag = asciiField(image.header.ImageTag, 8);
+        const UString tag = trimTagPadding(asciiField(image.header.ImageTag, 8));
         UString info = UString("Image tag: ") + tag;
         info += usprintf("\nImage size: %Xh (%u)", image.header.ImageSize, image.header.ImageSize);
         info += usprintf("\nPadding size: %Xh (%u)", image.header.TotalSize - image.header.ImageSize,
@@ -746,6 +760,18 @@ USTATUS FfsParser::parseInsydeIflash(const UByteArray & buffer, const UINT32 loc
         }
         else if (tag == UString("ME_IMG")) {
             (void)parseMeRegion(body, INSYDE_IFLASH_HEADER_SIZE, imageIndex, parsedIndex);
+        }
+        else {
+            // A driver image can carry the update itself: one sampled package puts BIOSIMG, the INI, EC and
+            // other images inside _DRV_IMG, where the outer size hides them as one opaque body
+            const int nestedOffset = body.indexOf(INSYDE_IFLASH_SIGNATURE);
+            if (nestedOffset >= 0) {
+                if (nestedOffset > 0)
+                    addPadding(model, INSYDE_IFLASH_HEADER_SIZE, body.left(nestedOffset), imageIndex);
+                UModelIndex nestedIndex;
+                (void)parseInsydeIflash(body.mid(nestedOffset), INSYDE_IFLASH_HEADER_SIZE + (UINT32)nestedOffset,
+                                        imageIndex, nestedIndex);
+            }
         }
     }
 
