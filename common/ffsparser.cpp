@@ -162,7 +162,7 @@ USTATUS FfsParser::parse(const UByteArray & buffer)
 
 USTATUS FfsParser::parseAs(const UByteArray & buffer, const UINT8 forcedType)
 {
-    return parseInternal(buffer, forcedType == ForcedParseAuto ? ForcedParseAuto : forcedType);
+    return parseInternal(buffer, forcedType);
 }
 
 USTATUS FfsParser::parseInternal(const UByteArray & buffer, const UINT8 forcedType)
@@ -209,7 +209,7 @@ USTATUS FfsParser::parseInternal(const UByteArray & buffer, const UINT8 forcedTy
         // Only x86 firmware starts from a Volume Top File, and an image without a SEC core isn't a whole
         // firmware image, so a missing VTF is a problem only next to x86 code in a SEC core
         else if (x86SecCoreFound) {
-            msg(usprintf("%s: not a single Volume Top File is found, the image may be corrupted", __FUNCTION__));
+            msg(UString("parse: not a single Volume Top File is found, the image may be corrupted"));
         }
     }
 
