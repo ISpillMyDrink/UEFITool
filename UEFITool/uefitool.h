@@ -17,6 +17,7 @@
 #include <QMainWindow>
 #include <QByteArray>
 #include <QClipboard>
+#include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
@@ -212,6 +213,8 @@ private:
     bool parsing;
     QElapsedTimer progressTimer;
     BruteForceFindsDelegate* findsDelegate;
+    QAction* repairGuideAction;
+    QAction* repairGuideItemAction;
 
     static bool parseProgress(void* context, const UINT8 phase, const UINT64 done, const UINT64 total);
     void parseImage(const QByteArray & buffer, const QString & path);
@@ -227,6 +230,9 @@ private:
     void showBruteForceFinds();
     void showFitTable();
     void showSecurityInfo();
+
+    void showRepairGuide();
+    void showRepairGuideForItem();
     void showBuilderMessages();
 
     void recursivelyUpdateItemExpandedState(QModelIndex root, bool state);

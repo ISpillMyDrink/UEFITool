@@ -14,6 +14,7 @@
 #include "../version.h"
 #include "uefitool.h"
 #include "ui_uefitool.h"
+#include "repairguide.h"
 
 #include "../common/zlib/zlib.h"
 #include "../common/digest/sha1.h"
@@ -110,7 +111,9 @@ UEFITool::UEFITool(QWidget* parent)
       version(tr(PROGRAM_VERSION)),
       markingEnabled(true),
       bruteForceRequested(false),
-      parsing(false)
+      parsing(false),
+      repairGuideAction(NULL),
+      repairGuideItemAction(NULL)
 {
     clipboard = QApplication::clipboard();
 
@@ -128,6 +131,14 @@ UEFITool::UEFITool(QWidget* parent)
     ui->structureTreeView->setItemDelegate(findsDelegate);
     sortOnHeaderClick(ui->fitTableWidget);
     sortOnHeaderClick(ui->bruteForceTableWidget);
+
+    // The repair guide is linked from the Help menu and from the tree context menu
+    repairGuideAction = new QAction(tr("UEFI Repair Guide"), this);
+    ui->menuHelp->insertAction(ui->actionAbout, repairGuideAction);
+    repairGuideItemAction = new QAction(tr("Repair Guide for Selected Item"), this);
+    connect(repairGuideAction, SIGNAL(triggered()), this, SLOT(showRepairGuide()));
+    connect(repairGuideItemAction, SIGNAL(triggered()), this, SLOT(showRepairGuideForItem()));
+
     model = NULL;
     ffsParser = NULL;
     ffsFinder = NULL;
@@ -296,11 +307,12 @@ void UEFITool::init()
     }
 
     // Set window title
-    setWindowTitle(tr("UEFITool %1").arg(version));
+    setWindowTitle(tr("%1 %2").arg(tr(PROGRAM_NAME)).arg(version));
 
     // Disable menus
     ui->actionSearch->setEnabled(false);
     ui->actionBruteForce->setEnabled(false);
+    ui->actionSaveImageFile->setEnabled(false);
     ui->actionGoToBase->setEnabled(false);
     ui->actionGoToAddress->setEnabled(false);
     ui->actionExportDiscoveredKeys->setEnabled(false);
@@ -332,6 +344,8 @@ void UEFITool::init()
     ffsFinder = new FfsFinder(model);
     delete ffsOps;
     ffsOps = new FfsOperations(model);
+    delete ffsBuilder;
+    ffsBuilder = new FfsBuilder(model);
     delete ffsReport;
     ffsReport = new FfsReport(model);
 
@@ -507,7 +521,14 @@ void UEFITool::populateUi(const QModelIndex & current)
                                      || type == Types::AmdMicrocode
                                      || type == Types::AcpiTable
                                      || type == Types::FlashDescriptor
-                                     || type == Types::ExecutableImage);
+                                     || type == Types::ExecutableImage
+                                     || type == Types::PfatBlock
+                                     || type == Types::UcpModule
+                                     || type == Types::PhoenixTdkIndex
+                                     || type == Types::PhoenixTdkEntry
+                                     || type == Types::DellPfsEntry
+                                     || type == Types::InsydeSfxFile
+                                     || type == Types::DellPkgFile);
     ui->menuStoreActions->setEnabled(type == Types::VssStore
                                      || type == Types::Vss2Store
                                      || type == Types::FdcStore
@@ -556,21 +577,22 @@ void UEFITool::populateUi(const QModelIndex & current)
     ui->actionUncompressedHashSha512->setDisabled(model->hasEmptyUncompressedData(current));
     ui->actionUncompressedHashSm3->setDisabled(model->hasEmptyUncompressedData(current));
 
-    // Disable rebuild for now
-    //ui->actionRebuild->setDisabled(type == Types::Region && subtype == Subtypes::DescriptorRegion);
-    //ui->actionReplace->setDisabled(type == Types::Region && subtype == Subtypes::DescriptorRegion);
-
-    //ui->actionRebuild->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
+    // Editing works on the items the builder can rebuild, which are the ones made of other items
+    const bool canRebuild = type == Types::Volume
+        || type == Types::File
+        || type == Types::Section
+        || type == Types::Region
+        || type == Types::Image
+        || type == Types::Capsule;
+    const bool canReplace =
+        type == Types::Volume || type == Types::File || type == Types::Section || type == Types::Region;
+    ui->actionRebuild->setEnabled(canRebuild);
+    ui->actionReplace->setEnabled(canReplace);
+    ui->actionReplaceBody->setEnabled(type == Types::File || type == Types::Section);
+    ui->actionRemove->setEnabled(type == Types::File || type == Types::Section);
+    ui->actionSaveImageFile->setEnabled(model->rowCount() > 0);
     ui->actionExtractBody->setDisabled(model->hasEmptyBody(current));
     ui->actionExtractUncompressed->setDisabled(model->hasEmptyUncompressedData(current));
-    //ui->actionRemove->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
-    //ui->actionInsertInto->setEnabled((type == Types::Volume && subtype != Subtypes::UnknownVolume) ||
-    //    (type == Types::File && subtype != EFI_FV_FILETYPE_ALL && subtype != EFI_FV_FILETYPE_RAW && subtype != EFI_FV_FILETYPE_PAD) ||
-    //    (type == Types::Section && (subtype == EFI_SECTION_COMPRESSION || subtype == EFI_SECTION_GUID_DEFINED || subtype == EFI_SECTION_DISPOSABLE)));
-    //ui->actionInsertBefore->setEnabled(type == Types::File || type == Types::Section);
-    //ui->actionInsertAfter->setEnabled(type == Types::File || type == Types::Section);
-    //ui->actionReplace->setEnabled((type == Types::Region && subtype != Subtypes::DescriptorRegion) || type == Types::Volume || type == Types::File || type == Types::Section);
-    //ui->actionReplaceBody->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
 
     ui->menuMessageActions->setEnabled(false);
 }
@@ -837,7 +859,79 @@ void UEFITool::replaceBody()
 
 void UEFITool::replace(const UINT8 mode)
 {
-    U_UNUSED_PARAMETER(mode);
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
+
+    const UINT8 type = model->type(index);
+    if (type != Types::File && type != Types::Section && type != Types::Volume && type != Types::Region) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("This item can't be replaced"), QMessageBox::Ok);
+        return;
+    }
+
+    const QString path =
+        QFileDialog::getOpenFileName(this, tr("Select the replacement file"), extractDir, tr("All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("Can't open the replacement file"),
+                              QMessageBox::Ok);
+        return;
+    }
+    QByteArray data = inputFile.readAll();
+    inputFile.close();
+    if (data.isEmpty()) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("The replacement file is empty"),
+                              QMessageBox::Ok);
+        return;
+    }
+
+    UByteArray replacement(data.constData(), data.size());
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->replace(index, replacement, mode);
+    if (result) {
+        QMessageBox::critical(this, tr("Replacement failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    extractDir = QFileInfo(path).absolutePath();
+    const QModelIndex replaced = ffsOps->getLastReplacement();
+    if (replaced.isValid()) {
+        ui->structureTreeView->setCurrentIndex(replaced);
+        ui->structureTreeView->scrollTo(replaced, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(tr("Replaced, the image is ready to be saved"), 5000);
+}
+
+void UEFITool::rebuild()
+{
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->rebuild(index);
+    if (result) {
+        QMessageBox::critical(this, tr("Rebuild failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+    ui->statusBar->showMessage(tr("Marked for rebuilding"), 5000);
+}
+
+void UEFITool::remove()
+{
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->remove(index);
+    if (result) {
+        QMessageBox::critical(this, tr("Remove failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+    ui->statusBar->showMessage(tr("Removed from the image"), 5000);
 }
 
 void UEFITool::extractAsIs()
@@ -976,15 +1070,11 @@ void UEFITool::extract(const UINT8 mode)
     extractDir = QFileInfo(path).absolutePath();
 }
 
-void UEFITool::rebuild() { }
-
-void UEFITool::remove() { }
-
 void UEFITool::about()
 {
     QMessageBox::about(
-        this, tr("About UEFITool"),
-        tr("<b>UEFITool %1.</b><br><br>"
+        this, tr("About %1").arg(tr(PROGRAM_NAME)),
+        tr("<b>%1 %2.</b><br><br>"
            "Copyright (c) 2013-2026, Nikolaj (<b>CodeRush</b>) Schlej, Vitaly (<b>vit9696</b>) Cheptsov, <a href=https://github.com/LongSoft/UEFITool/graphs/contributors>et al</a>.<br><br>"
            "Program icon made by <a href=https://www.behance.net/alzhidkov>Alexander Zhidkov</a>.<br><br>"
            "GUI uses QHexView made by <a href=https://github.com/Dax89>Antonio Davide</a>.<br>"
@@ -1001,6 +1091,7 @@ void UEFITool::about()
            "WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, "
            "EITHER EXPRESS OR IMPLIED.</b>"
            "")
+            .arg(tr(PROGRAM_NAME))
             .arg(version));
 }
 
@@ -1009,12 +1100,71 @@ void UEFITool::aboutQt()
     QMessageBox::aboutQt(this, tr("About Qt"));
 }
 
+void UEFITool::showRepairGuide()
+{
+    RepairGuideDialog dialog(this);
+    dialog.exec();
+}
+
+void UEFITool::showRepairGuideForItem()
+{
+    RepairGuideDialog dialog(this);
+    const QModelIndex index = ui->structureTreeView->currentIndex();
+    if (model && index.isValid()) {
+        const RepairGuideTopic* topic = repairGuideTopicForItem(*model, index);
+        if (topic)
+            dialog.showTopic(topic->id);
+    }
+    dialog.exec();
+}
+
 void UEFITool::exit()
 {
     QCoreApplication::exit(0);
 }
 
-void UEFITool::saveImageFile() { }
+void UEFITool::saveImageFile()
+{
+    if (!model || !ffsBuilder || !model->rowCount())
+        return;
+
+    ffsBuilder->clearMessages();
+    UByteArray image;
+    const USTATUS result = ffsBuilder->build(model->index(0, 0), image);
+    if (result || image.isEmpty()) {
+        showBuilderMessages();
+        QMessageBox::critical(this, tr("Saving failed"),
+                              result ? errorCodeToUString(result) : tr("The built image is empty"),
+                              QMessageBox::Ok);
+        return;
+    }
+
+    const QFileInfo fileInfo(parsedImagePath);
+    QString defaultPath = fileInfo.absolutePath() + QDir::separator() + fileInfo.completeBaseName() + "_modified";
+    if (fileInfo.suffix().isEmpty())
+        defaultPath += ".bin";
+    else
+        defaultPath += "." + fileInfo.suffix();
+    const QString path =
+        QFileDialog::getSaveFileName(this, tr("Save the modified image to file"), defaultPath,
+                                     tr("Firmware images (*.bin *.rom *.fd *.cap);;All files (*)"));
+    if (path.trimmed().isEmpty())
+        return;
+
+    QFile outputFile(path);
+    if (!outputFile.open(QFile::WriteOnly)) {
+        QMessageBox::critical(this, tr("Saving failed"), tr("Can't open the output file for writing"),
+                              QMessageBox::Ok);
+        return;
+    }
+    outputFile.resize(0);
+    outputFile.write(image);
+    outputFile.close();
+
+    if (!ffsBuilder->getMessages().empty())
+        showBuilderMessages();
+    ui->statusBar->showMessage(tr("Saved: %1").arg(QFileInfo(path).fileName()), 5000);
+}
 
 void UEFITool::onDockStateChange()
 {
@@ -1234,7 +1384,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
     parsedImagePath = path;
 
     init();
-    setWindowTitle(tr("UEFITool %1 - %2").arg(version).arg(fileInfo.fileName()));
+    setWindowTitle(tr("%1 %2 - %3").arg(tr(PROGRAM_NAME)).arg(version).arg(fileInfo.fileName()));
 
     // Parse the image
     parsing = true;
@@ -1266,6 +1416,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
 
     // Enable search
     ui->actionSearch->setEnabled(true);
+    ui->actionSaveImageFile->setEnabled(true);
     // The brute-force search runs once for an opened image
     ui->actionBruteForce->setEnabled(!ffsParser->getBruteForce());
 
@@ -1709,7 +1860,11 @@ void UEFITool::contextMenuEvent(QContextMenuEvent* event)
         QList<QAction*> actions = menu->actions();
         QAction* separator = new QAction(nullptr);
         separator->setSeparator(true);
-        QMenu::exec(actions << separator << ui->actionExpandItemRecursively << ui->actionCollapseItemRecursively,
+        QMenu::exec(actions
+                        << separator
+                        << ui->actionExpandItemRecursively
+                        << ui->actionCollapseItemRecursively
+                        << repairGuideItemAction,
                     gp);
         delete separator;
     }

@@ -90,6 +90,12 @@ UString uniqueItemName(const UModelIndex & index)
         case Types::PhoenixFlashMapEntry:
         case Types::InsydeFlashDeviceMapEntry:
         case Types::AcpiTable:
+        case Types::PfatBlock:
+        case Types::UcpModule:
+        case Types::PhoenixTdkEntry:
+        case Types::DellPfsEntry:
+        case Types::InsydeSfxFile:
+        case Types::DellPkgFile:
         case Types::File:    name = itemText.isEmpty() ? itemName : itemName + '_' + itemText; break;
         case Types::Section: {
             // Get parent file name
@@ -182,6 +188,8 @@ UString errorCodeToUString(USTATUS errorCode)
         case U_STANDARD_DECOMPRESSION_FAILED:   return UString("Standard decompression failed");
         case U_CUSTOMIZED_DECOMPRESSION_FAILED: return UString("Customized decompression failed");
         case U_UNKNOWN_COMPRESSION_TYPE:        return UString("Unknown compression type");
+        case U_STANDARD_COMPRESSION_FAILED:     return UString("Standard compression failed");
+        case U_CUSTOMIZED_COMPRESSION_FAILED:   return UString("Customized compression failed");
         case U_UNKNOWN_EXTRACT_MODE:            return UString("Unknown extract mode");
         case U_UNKNOWN_REPLACE_MODE:            return UString("Unknown replace mode");
         case U_DIR_ALREADY_EXIST:               return UString("Directory already exists");

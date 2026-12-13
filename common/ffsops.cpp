@@ -49,20 +49,81 @@ USTATUS FfsOperations::extract(const UModelIndex & index, UString & name, UByteA
 
 USTATUS FfsOperations::replace(const UModelIndex & index, UByteArray & data, const UINT8 mode)
 {
-    U_UNUSED_PARAMETER(data);
-
     // Sanity check
-    if (!index.isValid())
+    if (!index.isValid() || !index.parent().isValid())
         return U_INVALID_PARAMETER;
 
-    if (mode == REPLACE_MODE_AS_IS) {
-        return U_NOT_IMPLEMENTED;
+    lastReplacement = UModelIndex();
+
+    // The replacement is a whole item, or its body with the header and tail of the item it replaces
+    UByteArray replacement;
+    if (mode == REPLACE_MODE_AS_IS)
+        replacement = data;
+    else if (mode == REPLACE_MODE_BODY)
+        replacement = model->header(index) + data + model->tail(index);
+    else
+        return U_UNKNOWN_REPLACE_MODE;
+
+    if (replacement.isEmpty())
+        return U_INVALID_PARAMETER;
+
+    // Parse the replacement after the item it replaces, so the order of the items in their parent stays
+    const UModelIndex parent = index.parent();
+    UModelIndex next;
+    if (index.row() + 1 < model->rowCount(parent))
+        next = model->index(index.row() + 1, 0, parent);
+    model->setInsertionPoint(next);
+
+    FfsParser parser(model);
+    UModelIndex newIndex;
+    USTATUS result = U_NOT_IMPLEMENTED;
+    const UINT32 offset = model->offset(index);
+    switch (model->type(index)) {
+        case Types::File:
+            result = parser.parseFileHeader(replacement, offset, parent, newIndex);
+            if (result == U_SUCCESS)
+                result = parser.parseFileBody(newIndex);
+            break;
+        case Types::Section:
+            result = parser.parseSectionHeader(replacement, offset, parent, newIndex);
+            if (result == U_SUCCESS)
+                result = parser.parseSectionBody(newIndex);
+            break;
+        case Types::Volume:
+            result = parser.parseVolumeHeader(replacement, offset, parent, newIndex);
+            if (result == U_SUCCESS)
+                result = parser.parseVolumeBody(newIndex);
+            break;
+        case Types::Region:
+            if (model->subtype(index) == Subtypes::BiosRegion)
+                result = parser.parseBiosRegion(replacement, offset, parent, newIndex);
+            else if (model->subtype(index) == Subtypes::MeRegion)
+                result = parser.parseMeRegion(replacement, offset, parent, newIndex);
+            else if (model->subtype(index) == Subtypes::GbeRegion)
+                result = parser.parseGbeRegion(replacement, offset, parent, newIndex);
+            else if (model->subtype(index) == Subtypes::PdrRegion)
+                result = parser.parsePdrRegion(replacement, offset, parent, newIndex);
+            break;
+        default: break;
     }
-    else if (mode == REPLACE_MODE_BODY) {
-        return U_NOT_IMPLEMENTED;
+    model->setInsertionPoint(UModelIndex());
+
+    // A body that holds no items of its own is no failure: a raw section or an unknown section keeps its bytes
+    if (result == U_STORES_NOT_FOUND || result == U_VOLUMES_NOT_FOUND || result == U_INVALID_VOLUME) {
+        if (newIndex.isValid())
+            result = U_SUCCESS;
+    }
+    if (result != U_SUCCESS || !newIndex.isValid()) {
+        if (newIndex.isValid())
+            model->setAction(newIndex, Actions::Remove);
+        return result == U_SUCCESS ? U_ITEM_NOT_FOUND : result;
     }
 
-    return U_UNKNOWN_REPLACE_MODE;
+    // The item it replaces is removed from the built image, and the new one takes its place
+    model->setAction(index, Actions::Remove);
+    model->setAction(newIndex, Actions::Replace);
+    lastReplacement = newIndex;
+    return rebuild(parent);
 }
 
 USTATUS FfsOperations::remove(const UModelIndex & index)
@@ -73,6 +134,11 @@ USTATUS FfsOperations::remove(const UModelIndex & index)
 
     // Set remove action
     model->setAction(index, Actions::Remove);
+
+    // Rebuild parent, if it has no action now
+    UModelIndex parent = index.parent();
+    if (parent.isValid() && model->type(parent) != Types::Root && model->action(parent) == Actions::NoAction)
+        return rebuild(parent);
 
     return U_SUCCESS;
 }

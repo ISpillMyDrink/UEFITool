@@ -30,7 +30,7 @@ import xml.etree.ElementTree as ET
 LIMIT = 115
 DIRS = ('common', 'UEFITool', 'UEFIExtract', 'UEFIFind', 'tests')
 # Vendored and generated code keeps its own style
-SKIP = re.compile(r'(^|/)(common/(bstrlib|LZMA|Tiano|zlib|brotli|kaitai|generated)/|'
+SKIP = re.compile(r'(^|/)(common/(bstrlib|LZMA|7z|Tiano|zlib|brotli|kaitai|generated)/|'
                   r'tests/third_party/|QHexView/|autogen/)')
 C_CODE = re.compile(r'(\.c$|^common/(crypto|digest)/|^common/bounds_safety\.h$)')
 # The major version .clang-format was written against; other versions break some lines differently

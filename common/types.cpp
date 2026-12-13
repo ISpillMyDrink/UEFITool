@@ -97,6 +97,17 @@ UString itemTypeToUString(const UINT8 type)
         case Types::AcpiTable:                 return UString("ACPI table");
         case Types::FlashDescriptor:           return UString("Descriptor");
         case Types::ExecutableImage:           return UString("Executable image");
+        case Types::PfatBlock:                 return UString("PFAT block");
+        case Types::UcpModule:                 return UString("UCP module");
+        case Types::PhoenixTdkIndex:           return UString("Phoenix TDK index");
+        case Types::PhoenixTdkEntry:           return UString("Phoenix TDK entry");
+        case Types::DellPfsSection:            return UString("Dell PFS section");
+        case Types::DellPfsVolume:             return UString("Dell PFS volume");
+        case Types::DellPfsEntry:              return UString("Dell PFS entry");
+        case Types::InsydeSfx:                 return UString("Insyde SFX");
+        case Types::InsydeSfxFile:             return UString("SFX file");
+        case Types::DellPkgSection:            return UString("Dell PKG section");
+        case Types::DellPkgFile:               return UString("Dell PKG file");
     }
 
     return usprintf("Unknown %02Xh", type);
@@ -142,6 +153,59 @@ UString itemSubtypeToUString(const UINT8 type, const UINT8 subtype)
                 return UString("UEFI 2.0");
             else if (subtype == Subtypes::ToshibaCapsule)
                 return UString("Toshiba");
+            else if (subtype == Subtypes::InsydeIflashCapsule)
+                return UString("Insyde iFlash");
+            else if (subtype == Subtypes::AmiPfatCapsule)
+                return UString("AMI BIOS Guard PFAT");
+            else if (subtype == Subtypes::AmiUcpCapsule)
+                return UString("AMI UCP");
+            else if (subtype == Subtypes::VendorUpdateCapsule)
+                return UString("Vendor update");
+            break;
+        case Types::PfatBlock:
+            // clang-format off
+            if (subtype == Subtypes::PfatUpdateBlock) return UString("Block");
+            if (subtype == Subtypes::PfatScript)      return UString("Script");
+            if (subtype == Subtypes::PfatData)        return UString("Data");
+            if (subtype == Subtypes::PfatSignature)   return UString("Signature");
+            // clang-format on
+            break;
+        case Types::UcpModule:
+            // clang-format off
+            if (subtype == Subtypes::UcpGenericModule)   return UString("Module");
+            if (subtype == Subtypes::UcpInfoModule)      return UString("Info");
+            if (subtype == Subtypes::UcpNameListModule)  return UString("Name list");
+            if (subtype == Subtypes::UcpBiosModule)      return UString("BIOS");
+            if (subtype == Subtypes::UcpMeModule)        return UString("ME");
+            if (subtype == Subtypes::UcpEcModule)        return UString("EC");
+            if (subtype == Subtypes::UcpInsydeModule)    return UString("Insyde");
+            if (subtype == Subtypes::UcpNestedUcpModule) return UString("Nested");
+            // clang-format on
+            break;
+        case Types::PhoenixTdkIndex:
+        case Types::PhoenixTdkEntry:
+            // clang-format off
+            if (subtype == Subtypes::TdkFirmwareEntry) return UString("Firmware");
+            if (subtype == Subtypes::TdkUtilityEntry)  return UString("Utility");
+            if (subtype == Subtypes::TdkDataEntry)     return UString("Data");
+            if (subtype == Subtypes::TdkIndexEntry)    return UString("Index");
+            // clang-format on
+            break;
+        case Types::DellPfsEntry:
+            // clang-format off
+            if (subtype == Subtypes::PfsEntryBase)              return UString("Entry");
+            if (subtype == Subtypes::PfsEntryData)              return UString("Data");
+            if (subtype == Subtypes::PfsEntryDataSignature)     return UString("Data signature");
+            if (subtype == Subtypes::PfsEntryMetadata)          return UString("Metadata");
+            if (subtype == Subtypes::PfsEntryMetadataSignature) return UString("Metadata signature");
+            // clang-format on
+            break;
+        case Types::DellPkgFile:
+            // clang-format off
+            if (subtype == Subtypes::PkgTarHeader) return UString("TAR header");
+            if (subtype == Subtypes::PkgTarFile)   return UString("TAR file");
+            if (subtype == Subtypes::PkgCabFile)   return UString("CAB file");
+            // clang-format on
             break;
         case Types::Region:  return regionTypeToUString(subtype);
         case Types::File:    return fileTypeToUString(subtype);

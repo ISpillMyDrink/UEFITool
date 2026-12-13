@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """libFuzzer campaigns for UEFITool: start, status, stop, wait, triage, verify and keep regressions.
 
-Run with python3 -I. Layout: ~/UEFITool-fuzz/{build,corpus,seeds,artifacts<N>,logs} by default
+Run with python3 -I. Layout: <repo>/.local/fuzz/{build,corpus,seeds,artifacts<N>,logs} by default
 (UEFITOOL_FUZZ moves it), and <fuzz>/<target>/{corpus,seeds,artifacts<N>} for the wrapped targets.
   start N --hours H [--split image=4,nvram=2,me=2,fit=2,amd=2]   launch campaign N detached; without --split,
                                every core but two runs a worker, shared evenly, the rest to the image target
@@ -20,12 +20,11 @@ Run with python3 -I. Layout: ~/UEFITool-fuzz/{build,corpus,seeds,artifacts<N>,lo
 import argparse, json, os, re, shutil, signal, subprocess, sys, threading, time
 from collections import OrderedDict
 
-HOME = os.path.expanduser('~')
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
-F = os.environ.get('UEFITOOL_FUZZ', os.path.join(HOME, 'UEFITool-fuzz'))
+F = os.environ.get('UEFITOOL_FUZZ', os.path.join(REPO, '.local', 'fuzz'))
 DICTS = os.path.join(REPO, 'tests', 'fuzz')
-BUILDS = os.environ.get('UEFITOOL_BUILDS', os.path.join(HOME, 'UEFITool-builds'))
-REGRESSIONS = os.path.join(os.environ.get('UEFITOOL_CORPUS', os.path.join(HOME, 'UEFITool-corpus')),
+BUILDS = os.environ.get('UEFITOOL_BUILDS', os.path.join(REPO, '.local', 'builds'))
+REGRESSIONS = os.path.join(os.environ.get('UEFITOOL_CORPUS', os.path.join(REPO, '.local', 'corpus')),
                            'fuzz-regressions')
 HARNESS = os.path.join(REPO, '.claude', 'skills', 'uefitool-harness', 'scripts', 'harness.py')
 ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')  # LeakSanitizer does not run on macOS arm64

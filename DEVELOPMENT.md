@@ -66,7 +66,7 @@ cmake -S tests -B build-tests && cmake --build build-tests && ctest --test-dir b
   `afl-clang-fast` and `afl-clang-fast++` as `CC` and `CXX`, the same targets run under `afl-fuzz`.
 - **Unit tests** (doctest) always run.
 - **Image tests** run when `UEFITOOL_CORPUS` points to a folder of firmware images with recorded snapshots of
-  the parser's output; set it before the first configure. They compare the parsed tree of every image with
+  the parser's output; it defaults to `<repo>/.local/corpus`, and is set before the first configure. They compare the parsed tree of every image with
   its snapshot, check the tree contract on every item, and run Qt's model tester. Such images are vendor
   binaries: keep them local, and never commit or upload them.
 
@@ -77,7 +77,7 @@ is a parser bug.
 ## The harness
 
 `.claude/skills/uefitool-harness/scripts/harness.py` (run it with `python3 -I`, see `--help`) does all of the
-above in one place, with its builds in `~/UEFITool-builds` (`UEFITOOL_BUILDS`):
+above in one place, with its builds in `<repo>/.local/builds` (`UEFITOOL_BUILDS`):
 - `build` configures and builds the plain, Qt and sanitizer test builds, and on request the root, Meson, Qt 5,
   fuzzing and coverage builds;
 - `format` formats the lines changed since a base, and `lint` checks the code rules;

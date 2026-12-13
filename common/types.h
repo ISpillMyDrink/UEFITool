@@ -86,6 +86,23 @@ enum ItemTypes {
     FlashDescriptor,
     // A PE or TE image outside an image section, found by a brute-force search
     ExecutableImage,
+    // A block of an AMI BIOS Guard PFAT update, and the parts of it
+    PfatBlock,
+    // A module of an AMI UCP update file
+    UcpModule,
+    // The Phoenix TDK packer index and the files it names
+    PhoenixTdkIndex,
+    PhoenixTdkEntry,
+    // A Dell PFS zlib section, its PFS volume, and the entries of that volume
+    DellPfsSection,
+    DellPfsVolume,
+    DellPfsEntry,
+    // An Insyde iFdPacker 7-Zip SFX archive and the files it holds
+    InsydeSfx,
+    InsydeSfxFile,
+    // A Dell ThinOS PKG section and the TAR or CAB files it holds
+    DellPkgSection,
+    DellPkgFile,
 };
 }
 
@@ -101,6 +118,54 @@ enum CapsuleSubtypes {
     AptioUnsignedCapsule,
     UefiCapsule,
     ToshibaCapsule,
+    InsydeIflashCapsule,
+    AmiPfatCapsule,
+    AmiUcpCapsule,
+    VendorUpdateCapsule,
+};
+
+// An AMI UCP module, by what its tag says it holds
+enum UcpModuleSubtypes {
+    UcpGenericModule = 20,
+    UcpInfoModule,
+    UcpNameListModule,
+    UcpBiosModule,
+    UcpMeModule,
+    UcpEcModule,
+    UcpInsydeModule,
+    UcpNestedUcpModule,
+};
+
+// A Phoenix TDK packer index and the kind of file its entries hold
+enum PhoenixTdkEntrySubtypes {
+    TdkFirmwareEntry = 20,
+    TdkUtilityEntry,
+    TdkDataEntry,
+    TdkIndexEntry,
+};
+
+// A Dell PFS entry and its parts
+enum DellPfsEntrySubtypes {
+    PfsEntryBase = 20,
+    PfsEntryData,
+    PfsEntryDataSignature,
+    PfsEntryMetadata,
+    PfsEntryMetadataSignature,
+};
+
+// A file of a Dell PKG TAR or CAB and the TAR header in front of it
+enum DellPkgFileSubtypes {
+    PkgTarHeader = 20,
+    PkgTarFile,
+    PkgCabFile,
+};
+
+// An AMI BIOS Guard PFAT block and its parts, which are of the same type so the tree stays simple
+enum PfatBlockSubtypes {
+    PfatUpdateBlock = 20,
+    PfatScript,
+    PfatData,
+    PfatSignature,
 };
 
 enum VolumeSubtypes {

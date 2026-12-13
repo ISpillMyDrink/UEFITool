@@ -49,9 +49,15 @@ private:
     USTATUS buildPadFile(const UModelIndex & index, UByteArray & padFile);
     USTATUS buildFile(const UModelIndex & index, UByteArray & file);
     USTATUS buildSection(const UModelIndex & index, UByteArray & section);
+    // Rebuilds the children in order, aligning a section to 4 bytes and a file to 8, as its container needs
+    USTATUS buildChildren(const UModelIndex & index, UByteArray & data, const bool sectionAlignment,
+                          const bool fileAlignment, const UINT8 fillByte);
+    USTATUS buildGeneric(const UModelIndex & index, UByteArray & data);
 
     // Utility functions
     USTATUS erase(const UModelIndex & index, UByteArray & erased);
+    USTATUS compress(const UByteArray & data, const UINT8 algorithm, UByteArray & compressed);
+    static void updateCapsuleSize(UByteArray & header, const UINT32 bodySize, const UINT8 subtype);
 };
 
 #endif // FFSBUILDER_H

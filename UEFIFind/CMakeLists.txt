@@ -18,6 +18,25 @@ SET(PROJECT_SOURCES
  ../common/nvram.cpp
  ../common/nvramparser.cpp
  ../common/ffsparser.cpp
+ ../common/sevenzip.cpp
+ ../common/7z/7zAlloc.c
+ ../common/7z/7zArcIn.c
+ ../common/7z/7zBuf.c
+ ../common/7z/7zBuf2.c
+ ../common/7z/7zCrc.c
+ ../common/7z/7zCrcOpt.c
+ ../common/7z/7zDec.c
+ ../common/7z/7zStream.c
+ ../common/7z/Bcj2.c
+ ../common/7z/Delta.c
+ ../common/7z/Lzma2Dec.c
+ ../common/7z/XzDecSt.c
+ ../common/7z/Xz.c
+ ../common/7z/XzCrc64.c
+ ../common/7z/XzCrc64Opt.c
+ ../common/7z/Sha256.c
+ ../common/7z/Sha256Opt.c
+ ../common/7z/AllocSt.c
  ../common/ffsbruteforce.cpp
  ../common/parserinvariants.cpp
  ../common/amd_microcode.cpp

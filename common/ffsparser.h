@@ -242,6 +242,28 @@ private:
 
     USTATUS parseCapsule(const UByteArray & capsule, const UINT32 localOffset, const UModelIndex & parent,
                          UModelIndex & index);
+    USTATUS parseVendorUpdate(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
+                              UModelIndex & index);
+    USTATUS parseInsydeIflash(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
+                              UModelIndex & index);
+    USTATUS parseAmiPfat(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
+                         UModelIndex & index);
+    USTATUS parseAmiUcp(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
+                        UModelIndex & index);
+    USTATUS parsePhoenixTdk(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
+                            UModelIndex & index);
+    USTATUS parseDellPfs(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
+                         UModelIndex & index, const bool embeddedSections = false);
+    USTATUS parseDellPfsVolume(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
+                               UModelIndex & index);
+    USTATUS parseDellPfsSections(const UByteArray & buffer, const UModelIndex & parent);
+    USTATUS parseDellPkg(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
+                         UModelIndex & index);
+    USTATUS parseDellPkgTar(const UByteArray & tar, const UINT32 localOffset, const UModelIndex & parent);
+    USTATUS parseDellPkgFile(const UByteArray & data, const UString & name, const UModelIndex & parent);
+    USTATUS parseDellPkgCab(const UByteArray & cab, const UModelIndex & parent);
+    USTATUS parseInsydeSfx(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
+                           UModelIndex & index);
     USTATUS parseImage(const UByteArray & buffer, const UINT32 localOffset, const UModelIndex & parent,
                        UModelIndex & index);
     USTATUS parseIntelImage(const UByteArray & intelImage, const UINT32 localOffset, const UModelIndex & parent,
@@ -501,6 +523,8 @@ private:
 #ifdef U_ENABLE_ME_PARSING_SUPPORT
     friend class MeParser; // Make FFS parsing routines accessible to MeParser
 #endif
+
+    friend class FfsOperations; // Make item parsing routines accessible to replacement
 };
 
 #endif // FFSPARSER_H

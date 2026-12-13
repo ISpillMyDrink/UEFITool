@@ -1,6 +1,6 @@
 ---
 name: firmware-samples
-description: Collect firmware images for the UEFITool test corpus from public issue trackers of firmware projects, LVFS and vendor BIOS packages, unpack them, check them against the parser and add the new ones to ~/UEFITool-corpus. Use it whenever the user wants more samples, mentions a vendor update package (.exe, .cab), asks to look through another project's issues for images, wants a real sample of a format only crafted images cover, or wants images added to the corpus.
+description: Collect firmware images for the UEFITool test corpus from public issue trackers of firmware projects, LVFS and vendor BIOS packages, unpack them, check them against the parser and add the new ones to <repo>/.local/corpus. Use it whenever the user wants more samples, mentions a vendor update package (.exe, .cab), asks to look through another project's issues for images, wants a real sample of a format only crafted images cover, or wants images added to the corpus.
 ---
 
 # Firmware samples for the UEFITool corpus
@@ -20,8 +20,8 @@ path per line. The corpus layout is in `references/corpus.md`.
 - **Vendor packages are never skipped:** `.exe`, `.EXE`, self-extractors, OEM and AMI packages,
   `.cab`. The tools:
   - innoextract;
-  - BIOSUtilities in `~/UEFITool-corpus-tools/BIOSUtilities` by default, run from its own folder with the venv
-    in `~/UEFITool-corpus-tools/venv` (`UEFITOOL_CORPUS_TOOLS` moves both). Its `-o` folder must exist first,
+  - BIOSUtilities in `<repo>/.local/tools/BIOSUtilities` by default, run from its own folder with the venv
+    in `<repo>/.local/tools/venv` (`UEFITOOL_CORPUS_TOOLS` moves both). Its `-o` folder must exist first,
     otherwise it writes elsewhere;
   - 7zz, which also opens `.cab`;
   - unar, for RAR archives and RAR self-extractors: Homebrew's 7zz lists them but can't decode them, and
@@ -87,7 +87,7 @@ path per line. The corpus layout is in `references/corpus.md`.
    line parsed, but the parser found nothing in it but padding, such as a second SPI chip's dump or an ME
    update image: don't pick it. Each line counts the image's messages, and the leaked-key messages follow it.
 6. **Pick:** `samples.py pick ROOT/candidates.txt`. It copies the files to
-   `~/UEFITool-corpus/downloads/projects-picked/` as `<project>-<issue>-<label>-<file>`, after its sample
+   `<repo>/.local/corpus/downloads/projects-picked/` as `<project>-<issue>-<label>-<file>`, after its sample
    folder, and records where each came from in `meta/projects-picked-sources.json`.
    - Pick only the images: `collect` keeps ELF files (Qualcomm XBL images are ELF), so a Linux package's
      tools show up as candidates. Write the paths to keep into a list of their own.

@@ -20,14 +20,14 @@ their own watchers and word-split paths.
     - `fit`: a FIT pointed to by the VTF;
     - `amd`: 20000h of a 256 KB image.
   - The dictionaries are `tests/fuzz/*.dict`.
-- **Fuzz data:** `~/UEFITool-fuzz` by default (`UEFITOOL_FUZZ`).
+- **Fuzz data:** `<repo>/.local/fuzz` by default (`UEFITOOL_FUZZ`).
   - `build/` is the campaign build: a clang with libFuzzer (Apple's has none), `UEFITOOL_TESTS_FUZZ=ON`,
     sanitizers on. Homebrew's clang has no `-fbounds-safety`, so unlike the Apple clang test builds it
     compiles the C decompressors and digests without bounds checks; ASan still covers them.
   - `corpus/` and `seeds/` belong to the image target; `<target>/{corpus,seeds}` to the others.
   - Each campaign N writes `logs/runN-<target>.log` and `artifactsN` directories.
-- **The campaign build is in use:** never rebuild `~/UEFITool-fuzz/build` while a campaign runs, because every
-  fork job execs the binary again. Test fixes with `~/UEFITool-builds/fuzz` instead
+- **The campaign build is in use:** never rebuild `<repo>/.local/fuzz/build` while a campaign runs, because every
+  fork job execs the binary again. Test fixes with `<repo>/.local/builds/fuzz` instead
   (`harness.py build --only fuzz`).
 - **Seeds:**
   - the `uefitool_seeds` tool of the tests project extracts items from corpus images;
@@ -62,11 +62,11 @@ their own watchers and word-split paths.
 ## AFL++
 
 The same targets build with AFL++, a second engine with other mutations. `fuzz.py` drives libFuzzer only.
-- **Build:** `CC=afl-clang-fast CXX=afl-clang-fast++ cmake -S tests -B ~/UEFITool-builds/afl
+- **Build:** `CC=afl-clang-fast CXX=afl-clang-fast++ cmake -S tests -B <repo>/.local/builds/afl
   -DUEFITOOL_TESTS_FUZZ=ON`, then `cmake --build`. Sanitizers are optional. The tests project leaves
   libFuzzer's instrumentation out for AFL++'s compilers: AFL++'s driver lacks its callbacks, and with it every
   target crashed in a sanitizer coverage constructor before reading any input.
-- **Smoke run:** `afl-fuzz -V 45 -i SEEDS -o OUT -- ~/UEFITool-builds/afl/uefitool_treecheck_fuzzer` runs for 45
+- **Smoke run:** `afl-fuzz -V 45 -i SEEDS -o OUT -- <repo>/.local/builds/afl/uefitool_treecheck_fuzzer` runs for 45
   seconds. On macOS it needs `AFL_SKIP_CPUFREQ=1 AFL_NO_AFFINITY=1`, `AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1`
   instead of turning ReportCrash off, and `AFL_NO_UI=1` for a plain log.
 - **Findings:** replay an input from `OUT/default/crashes` with the libFuzzer build's binary of the same target,
@@ -79,9 +79,9 @@ The same targets build with AFL++, a second engine with other mutations. `fuzz.p
    timeout; a "deadly signal", which every trap and abort is, by its first two project frames), and reports
    the slowest time and peak memory. With `--images`, it saves the image each input
    becomes (`UEFITOOL_FUZZ_IMAGE`).
-   - `--build ~/UEFITool-builds/fuzz` shows what still fails with your fix.
+   - `--build <repo>/.local/builds/fuzz` shows what still fails with your fix.
    - Leave it out to reproduce the original failure on the campaign build.
-2. **Look at an image:** run `~/UEFITool-builds/plain/uefitool_snapshot <image>` and
+2. **Look at an image:** run `<repo>/.local/builds/plain/uefitool_snapshot <image>` and
    `uefitool_treecheck <image>` on it.
 3. **Backtrace of a crash:** `lldb --batch -k 'bt 12' -k quit -o run -- <binary> <input>`. Commands given with
    `-o` stop at the crash; `-k` ones run after it.
@@ -125,7 +125,7 @@ Patterns seen before:
 1. **Verify before rebuilding:** while the campaign build still has the old code, run
    `fuzz.py verify <images>`. Each image must fail on the old binary (violation, ASan report or a long run)
    and pass on the plain build.
-2. **Add:** `fuzz.py regress-add <images>`. It copies them into `~/UEFITool-corpus/fuzz-regressions/images` and
+2. **Add:** `fuzz.py regress-add <images>`. It copies them into `<repo>/.local/corpus/fuzz-regressions/images` and
    records their treecheck and modeltest baselines through the harness. Every baseline must show 0 violations
    and 0 failures.
 3. **Name and choose:** whole-image findings keep their artifact name; wrapped ones get the target as prefix

@@ -16,7 +16,7 @@ Python script.
 ## Where things are
 
 - **Repo:** the checkout this skill is in. Tests are a separate CMake project in `tests/`.
-- **Corpus:** `~/UEFITool-corpus` by default (`UEFITOOL_CORPUS`). It holds vendor binaries, so it stays local
+- **Corpus:** `<repo>/.local/corpus` by default (`UEFITOOL_CORPUS`). It holds vendor binaries, so it stays local
   and nothing from it is uploaded or committed.
   - Each contributor builds their own with the `firmware-samples` skill.
     Without one, the crafted set still works: `make_crafted.py` writes every crafted image but the
@@ -25,7 +25,7 @@ Python script.
   - `crafted/` (hand-made images for code no real image reaches) and `fuzz-regressions/` (former fuzzer
     findings)
   - Layout: the `firmware-samples` skill's `references/corpus.md`. Adding images: that skill.
-- **Check work dirs:** `~/UEFITool-builds/check-work/<set>-<backend>/` holds `results.json` (each image's
+- **Check work dirs:** `<repo>/.local/builds/check-work/<set>-<backend>/` holds `results.json` (each image's
   status), `diffs/<name>.diff` and `new/<name>.snap` for the changed and new images.
 - **Snapshot sections** (`tests/snapshot/snapshot.cpp`): `## tree` (each item: its line, fields, parsing data
   and info), `## messages`, `## brute force` (only in brute-force mode: the head line of each find), `## fit`,
@@ -35,7 +35,7 @@ Python script.
   another). Editing it changes the snapshots of the images holding its keys, so check and record it like a
   parser change.
 - **Tools to install:** `DEVELOPMENT.md` in the repository lists them.
-- **Builds:** `~/UEFITool-builds/{plain,qt,san,fuzz,cov}` by default (`UEFITOOL_BUILDS`). They are durable;
+- **Builds:** `<repo>/.local/builds/{plain,qt,san,fuzz,cov}` by default (`UEFITOOL_BUILDS`). They are durable;
   scratchpad builds are lost.
   - CMake builds use Ninja when it is on PATH, and find Qt 6 the usual way (`CMAKE_PREFIX_PATH` or PATH).
   - With libc++ (macOS), the test builds run it in extensive hardening mode, and with Apple clang they compile
@@ -100,14 +100,14 @@ Any violation is a parser bug, never a baseline to record. Fix the parser.
      commit them one by one.
    - Run `harness.py unit` before reviewing: a test that pins the old behavior belongs with the differences
      it explains.
-4. **Review every change:** `harness.py changes ~/UEFITool-builds/check-work/<set>-<backend>`. Per image:
+4. **Review every change:** `harness.py changes <repo>/.local/builds/check-work/<set>-<backend>`. Per image:
    - the root type, before and after;
    - item, volume and file counts;
    - skipped, overlap and truncation messages, before and after;
    - images that lost a volume or file, listed at the end, with each lost volume and file named under the image.
 
    A lost volume or file is a regression unless you can say why the old tree was wrong. For a closer look, read
-   the diff in `<work>/diffs/<name>.diff`, or run `~/UEFITool-builds/plain/uefitool_snapshot <image>`.
+   the diff in `<work>/diffs/<name>.diff`, or run `<repo>/.local/builds/plain/uefitool_snapshot <image>`.
 
    Prove that a change does only what you meant:
    Write every rule in single quotes, so the shell leaves `$`, `\` and `[` alone.
@@ -463,6 +463,9 @@ below them. Its detectors run at every offset of every leaf.
 
 ## GUI changes
 
+- **Smoke check:** after a GUI build, `tools/gui-smoke/run.sh [IMAGE]` checks the repair guide actions and the
+  topic mapping without a display; it keeps its binaries in `.local/builds/gui-qt5/gui-smoke`.
+
 - **Launch:** `harness.py gui IMAGE...` starts the root build's GUI detached, with its output in a log. An
   agent's sandbox blocks `open` and gives the binary no window server, so run it outside the sandbox. Don't
   pipe its output into `head`: SIGPIPE ends the app.
@@ -539,7 +542,7 @@ below them. Its detectors run at every offset of every leaf.
     written before another change.
 - **Output of an intermediate commit:** compiling proves little about what a commit parses.
   `harness.py snapshot-at index [NAME...]`, after staging it, or `snapshot-at REF` builds the snapshot tool
-  from those sources in a scratch build (`~/UEFITool-builds/at`, seconds when little changed) and checks it
+  from those sources in a scratch build (`<repo>/.local/builds/at`, seconds when little changed) and checks it
   against the nonqt baselines over a set (`--set`, `--filter`); review with `changes`.
 - **The commit command:** `git commit -F <message>`, or the command `UEFITOOL_COMMIT_CMD` names, which gets the
   message file as its last argument. Use the local command when the user has set one up.
@@ -577,5 +580,10 @@ process that `snapread.scan` has, and use a thread pool for work that runs other
   HP and Acer volumes). Read it before touching `nvramparser.cpp`.
 - `references/intel-boot-guard.md`: the FIT, ACMs, key manifests and boot policies, their signatures and what
   `fitparser.cpp` checks. Read it before touching `fitparser.cpp` or the Boot Guard `.ksy` files.
+- `references/vendor-updates.md`: the Insyde iFlash and AMI BIOS Guard PFAT update layouts, their checks and
+  where they come from. Read it before touching `parseVendorUpdate` or the parsers it calls.
+- `references/repair-guide.md`: the audit of ISpillMyDrink's UEFI Repair Guide against this tree, with the pages
+  used for the in-app Help dialog and the claims deliberately not repeated. Read it before changing
+  `UEFITool/repairguide.cpp` or the topic selection.
 - **Specs:** uefi.org refuses automated downloads, as do several vendor sites. Ask the user for the PDF or the
   passage instead of guessing from memory.

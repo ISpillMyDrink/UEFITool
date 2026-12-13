@@ -5,7 +5,7 @@ Real firmware images, kept local because they are vendor binaries: never commit 
 ## Layout
 
 ```
-~/UEFITool-corpus/            (UEFITOOL_CORPUS)
+<repo>/.local/corpus/            (UEFITOOL_CORPUS)
   images/          flat, deduplicated corpus: hardlinks into extracted/ and downloads/; the input of the tests
   corpus.json      one record per image: name, sha256, size, class, signature hints, the issue it came from
                    and its title, the archive chain
@@ -17,7 +17,7 @@ Real firmware images, kept local because they are vendor binaries: never commit 
   snapshots/       baselines per backend
   crafted/         images/, snapshots/ and README.md (which image pins down which fix)
   fuzz-regressions/  images/ and snapshots/ of former fuzzer findings
-~/UEFITool-corpus-tools/      (UEFITOOL_CORPUS_TOOLS)
+<repo>/.local/tools/      (UEFITOOL_CORPUS_TOOLS)
   BIOSUtilities/   a clone of platomav/BIOSUtilities
   venv/            a Python venv with its requirements
 ```
@@ -55,8 +55,11 @@ curate again, and compare the new baselines with the old ones, which must differ
 
 ## Vendor formats samples.py unpacks itself
 
-UEFITool parses capsules, which follow the UEFI spec more or less and add a header, but not packed vendor
-containers: those are unpacked here, and the images they hold go into the corpus.
+UEFITool parses capsules, which follow the UEFI spec more or less and add a header, and the update files of
+Insyde iFlash (`$_IFLASH`), Insyde iFdPacker SFX (`;!@InstallEnd@!`), AMI BIOS Guard (`_AMIPFAT`), AMI UCP
+(`@UAF`/`@HPU`), Phoenix TDK packer (`$PACK`), Dell PFS tools and Dell ThinOS PKG packages, including those
+after a vendor executable's PE image. It does not parse other packed vendor containers: those are unpacked here, and the images they hold
+go into the corpus.
 - **ThinkPad `$01xxxxx.FL1`** (older BIOS updates): a 52h-byte Phoenix `BCPVPD` header, then the
   whole flash image packed with Okumura's LZSS (4 KB ring, flag bit 1 for a literal), then the flash tool's
   settings. The image ends where its descriptor's last region does, and is named after the BIOS ID in the

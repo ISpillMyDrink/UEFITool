@@ -12,6 +12,10 @@ OPTION(UEFITOOL_TESTS_FUZZ "Build only the libFuzzer target (implies coverage in
 # Cached on the first configure, so the automatic reconfigure after a CMakeLists.txt change keeps the corpus tests
 SET(UEFITOOL_CORPUS "$ENV{UEFITOOL_CORPUS}" CACHE PATH
     "Corpus root with images/, snapshots/, fuzz-regressions/ and crafted/")
+IF(NOT UEFITOOL_CORPUS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../.local/corpus")
+  SET(UEFITOOL_CORPUS "${CMAKE_CURRENT_SOURCE_DIR}/../.local/corpus" CACHE PATH
+      "Corpus root with images/, snapshots/, fuzz-regressions/ and crafted/" FORCE)
+ENDIF()
 
 # Library code must stay C++11 (Win32 v141_xp target), so tests do too
 SET(CMAKE_CXX_STANDARD 11)
@@ -35,7 +39,28 @@ SET(COMMON_SOURCES
  ${COMMON}/nvramparser.cpp
  ${COMMON}/meparser.cpp
  ${COMMON}/ffsparser.cpp
+ ${COMMON}/sevenzip.cpp
+ ${COMMON}/7z/7zAlloc.c
+ ${COMMON}/7z/7zArcIn.c
+ ${COMMON}/7z/7zBuf.c
+ ${COMMON}/7z/7zBuf2.c
+ ${COMMON}/7z/7zCrc.c
+ ${COMMON}/7z/7zCrcOpt.c
+ ${COMMON}/7z/7zDec.c
+ ${COMMON}/7z/7zStream.c
+ ${COMMON}/7z/Bcj2.c
+ ${COMMON}/7z/Delta.c
+ ${COMMON}/7z/Lzma2Dec.c
+ ${COMMON}/7z/XzDecSt.c
+ ${COMMON}/7z/Xz.c
+ ${COMMON}/7z/XzCrc64.c
+ ${COMMON}/7z/XzCrc64Opt.c
+ ${COMMON}/7z/Sha256.c
+ ${COMMON}/7z/Sha256Opt.c
+ ${COMMON}/7z/AllocSt.c
  ${COMMON}/ffsbruteforce.cpp
+ ${COMMON}/ffsops.cpp
+ ${COMMON}/ffsbuilder.cpp
  ${COMMON}/parserinvariants.cpp
  ${COMMON}/amd_microcode.cpp
  ${COMMON}/fitparser.cpp
@@ -58,11 +83,16 @@ SET(COMMON_SOURCES
  ${COMMON}/brotli/dec/state.c
  ${COMMON}/brotli/dec/static_init.c
  ${COMMON}/LZMA/LzmaDecompress.c
+ ${COMMON}/LZMA/LzmaCompress.c
  ${COMMON}/LZMA/SDK/C/Bra.c
  ${COMMON}/LZMA/SDK/C/Bra86.c
  ${COMMON}/LZMA/SDK/C/CpuArch.c
+ ${COMMON}/LZMA/SDK/C/LzFind.c
  ${COMMON}/LZMA/SDK/C/LzmaDec.c
+ ${COMMON}/LZMA/SDK/C/LzmaEnc.c
  ${COMMON}/Tiano/EfiTianoDecompress.c
+ ${COMMON}/Tiano/EfiTianoCompress.c
+ ${COMMON}/Tiano/EfiTianoCompressLegacy.c
  ${COMMON}/generated/ami_nvar.cpp
  ${COMMON}/generated/apple_sysf.cpp
  ${COMMON}/generated/dell_dvar.cpp
@@ -156,6 +186,15 @@ IF(UEFITOOL_TESTS_SANITIZE)
   # The vendored LZMA SDK loads unaligned words on purpose on CPUs that allow it and has no switch to stop that
   SET_SOURCE_FILES_PROPERTIES(${COMMON}/LZMA/SDK/C/Bra.c ${COMMON}/LZMA/SDK/C/Bra86.c
                               ${COMMON}/LZMA/SDK/C/CpuArch.c ${COMMON}/LZMA/SDK/C/LzmaDec.c
+                              ${COMMON}/LZMA/SDK/C/LzmaEnc.c ${COMMON}/LZMA/SDK/C/LzFind.c
+                              ${COMMON}/LZMA/LzmaCompress.c
+                              ${COMMON}/7z/7zAlloc.c ${COMMON}/7z/7zArcIn.c ${COMMON}/7z/7zBuf.c
+                              ${COMMON}/7z/7zBuf2.c ${COMMON}/7z/7zCrc.c ${COMMON}/7z/7zCrcOpt.c
+                              ${COMMON}/7z/7zDec.c ${COMMON}/7z/7zStream.c ${COMMON}/7z/Bcj2.c
+                              ${COMMON}/7z/Delta.c ${COMMON}/7z/Lzma2Dec.c
+                              ${COMMON}/7z/XzDecSt.c ${COMMON}/7z/Xz.c ${COMMON}/7z/XzCrc64.c
+                              ${COMMON}/7z/XzCrc64Opt.c ${COMMON}/7z/Sha256.c ${COMMON}/7z/Sha256Opt.c
+                              ${COMMON}/7z/AllocSt.c
                               PROPERTIES COMPILE_OPTIONS -fno-sanitize=alignment)
 ENDIF()
 

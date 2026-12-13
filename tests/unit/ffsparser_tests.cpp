@@ -17,11 +17,16 @@
 
 #include "unit_tests.h"
 #include "../../common/ffs.h"
+#include "../../common/ffsbuilder.h"
+#include "../../common/ffsops.h"
 #include "../../common/ffsparser.h"
 #include "../../common/ffsreport.h"
 #include "../../common/parserinvariants.h"
 #include "../../common/treemodel.h"
 #include "../../common/types.h"
+#include "../../common/Tiano/EfiTianoCompress.h"
+#include "../../common/LZMA/LzmaCompress.h"
+#include "../../common/zlib/zlib.h"
 
 static void put(std::string & bytes, const size_t offset, const UINT64 value, const size_t size)
 {
@@ -49,6 +54,24 @@ static std::string ffsFile(const UINT8 guidByte, const UINT8 type, const std::st
     std::string header(24, '\0');
     for (size_t i = 0; i < 16; i++)
         header[i] = (char)guidByte;
+    header[18] = (char)type;
+    put(header, 20, 24 + body.size(), 3);
+    UINT8 sum = 0;
+    for (size_t i = 0; i < header.size(); i++)
+        sum = (UINT8)(sum + (UINT8)header[i]);
+    header[16] = (char)(0x100 - sum);
+    header[17] = (char)0xAA;
+    header[23] = (char)0xF8;
+    return header + body;
+}
+
+// A file with the given GUID bytes, a valid header checksum, no data checksum, and the state of a valid file
+// for erase polarity 1
+static std::string ffsFileGuid(const std::string & guid, const UINT8 type, const std::string & body)
+{
+    std::string header(24, '\0');
+    for (size_t i = 0; i < 16; i++)
+        header[i] = guid[i];
     header[18] = (char)type;
     put(header, 20, 24 + body.size(), 3);
     UINT8 sum = 0;
@@ -377,4 +400,1180 @@ TEST_CASE("The brute-force search counts the steps between files from the first 
         CHECK(countItems(model, Types::File) == 3);
         CHECK(parser.getBruteForceFinds().size() == 2);
     }
+}
+
+static std::string iflashImage(const std::string & tag, const std::string & data, const size_t padding)
+{
+    std::string header(INSYDE_IFLASH_HEADER_SIZE, '\0');
+    for (size_t i = 0; i < 8; i++)
+        header[i] = "$_IFLASH"[i];
+    for (size_t i = 0; i < tag.size() && i < 8; i++)
+        header[8 + i] = tag[i];
+    put(header, 0x10, data.size() + padding, 4);
+    put(header, 0x14, data.size(), 4);
+    return header + data + std::string(padding, '\0');
+}
+
+static std::string biosGuardBlock(const UINT32 scriptSize, const UINT32 dataSize, const bool signedBlock,
+                                  const UINT32 modulusSize)
+{
+    std::string header(INTEL_BIOS_GUARD_HEADER_SIZE, '\0');
+    put(header, 0x00, 1, 2);
+    put(header, 0x02, 2, 2);
+    header.replace(0x04, 4, "TEST");
+    put(header, 0x14, signedBlock ? 1 : 0, 4);
+    put(header, 0x18, 1, 2);
+    put(header, 0x1A, 0, 2);
+    put(header, 0x1C, scriptSize, 4);
+    put(header, 0x20, dataSize, 4);
+    std::string script(scriptSize, '\0');
+    script[0] = 1;
+    script[scriptSize - 8] = (char)0xFF;
+    std::string signature;
+    if (signedBlock) {
+        std::string signatureHeader(INTEL_BIOS_GUARD_SIGNATURE_HEADER_SIZE, '\0');
+        put(signatureHeader, 0, modulusSize == 384 ? 3 : 1, 4);
+        put(signatureHeader, 4, modulusSize == 384 ? 6 : 1, 4);
+        signature = signatureHeader + std::string(modulusSize + 4 + modulusSize, 'S');
+    }
+    return header + script + std::string(dataSize, 'D') + signature;
+}
+
+static std::string pfatFile(const std::string & entries, const std::vector<std::string> & blocks)
+{
+    const std::string text = std::string("AMI_BIOS_GUARD_FLASH_CONFIGURATIONS\n") + entries;
+    std::string header(sizeof(AMI_PFAT_HEADER), '\0');
+    put(header, 0, sizeof(AMI_PFAT_HEADER) + text.size(), 4);
+    header.replace(8, 8, "_AMIPFAT");
+    header += text;
+    std::string file = header;
+    for (size_t i = 0; i < blocks.size(); i++)
+        file += blocks[i];
+    return file;
+}
+
+static UINT16 sum16(const std::string & bytes)
+{
+    UINT32 sum = 0;
+    for (size_t i = 0; i + 1 < bytes.size(); i += 2)
+        sum += (UINT8)bytes[i] | ((UINT8)bytes[i + 1] << 8);
+    if (bytes.size() & 1)
+        sum += (UINT8)bytes[bytes.size() - 1];
+    return (UINT16)sum;
+}
+
+static std::string ucpModule(const std::string & tag, const UINT32 compressedSize, const UINT32 originalSize,
+                             const std::string & payload)
+{
+    std::string module(UCP_MODULE_FILE_HEADER_SIZE + payload.size(), '\0');
+    module.replace(0, 4, tag);
+    put(module, 4, module.size(), 4);
+    put(module, 0x10, compressedSize, 4);
+    put(module, 0x14, originalSize, 4);
+    module.replace(UCP_MODULE_FILE_HEADER_SIZE, payload.size(), payload);
+    put(module, 8, (UINT16)(0 - sum16(module)), 2);
+    return module;
+}
+
+static std::string ucpFile(const std::vector<std::string> & modules)
+{
+    std::string body;
+    for (size_t i = 0; i < modules.size(); i++)
+        body += modules[i];
+    std::string file(UCP_MODULE_HEADER_SIZE, '\0');
+    file.replace(0, 4, "@UAF");
+    put(file, 4, UCP_MODULE_HEADER_SIZE + body.size(), 4);
+    file += body;
+    put(file, 8, (UINT16)(0 - sum16(file)), 2);
+    return file;
+}
+
+static int countSubtype(const TreeModel & model, const UINT8 type, const UINT8 subtype,
+                        const UModelIndex & index = UModelIndex())
+{
+    int count = index.isValid() && model.type(index) == type && model.subtype(index) == subtype ? 1 : 0;
+    for (int i = 0; i < model.rowCount(index); i++)
+        count += countSubtype(model, type, subtype, model.index(i, 0, index));
+    return count;
+}
+
+TEST_CASE("An Insyde iFlash update is a capsule, and the BIOS image in it is parsed")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const UByteArray image = toBytes(iflashImage("BIOSIMG", bios, 0x10));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.type(root) == Types::Capsule);
+    CHECK(model.subtype(root) == Subtypes::InsydeIflashCapsule);
+    CHECK(model.text(root) == "BIOSIMG");
+    CHECK(countSubtype(model, Types::Image, Subtypes::UefiImage) == 1);
+    CHECK(countItems(model, Types::Volume) == 1);
+    CHECK(countItems(model, Types::File) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("An Insyde iFlash file with several images keeps each one under the update item")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const UByteArray image = toBytes(iflashImage("BIOSIMG", bios, 0)
+                                     + iflashImage("ME_IMG", std::string(64, 'm'), 8)
+                                     + std::string(16, '\xFF'));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.type(root) == Types::Capsule);
+    CHECK(model.subtype(root) == Subtypes::InsydeIflashCapsule);
+    CHECK(model.headerSize(root) == 0);
+    CHECK(model.rowCount(root) == 3);
+    CHECK(countSubtype(model, Types::Capsule, Subtypes::InsydeIflashCapsule) == 3); // the update and two images
+    CHECK(model.text(model.index(0, 0, root)) == "BIOSIMG");
+    CHECK(model.text(model.index(1, 0, root)) == "ME_IMG");
+    CHECK(model.type(model.index(2, 0, root)) == Types::Padding);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+static UModelIndex findItem(const TreeModel & model, const UINT8 type, const UINT8 subtype,
+                            const UModelIndex & index = UModelIndex())
+{
+    if (index.isValid() && model.type(index) == type && (subtype == 0xFF || model.subtype(index) == subtype))
+        return index;
+    for (int i = 0; i < model.rowCount(index); i++) {
+        const UModelIndex found = findItem(model, type, subtype, model.index(i, 0, index));
+        if (found.isValid())
+            return found;
+    }
+    return UModelIndex();
+}
+
+TEST_CASE("An AMI BIOS Guard PFAT update holds its blocks, script, data and signature")
+{
+    const UByteArray image = toBytes(pfatFile(
+        "0 0 2;BIOS\n",
+        std::vector<std::string>(1, biosGuardBlock(16, 32, true, 256) + biosGuardBlock(8, 16, false, 0))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.type(root) == Types::Capsule);
+    CHECK(model.subtype(root) == Subtypes::AmiPfatCapsule);
+    CHECK(countSubtype(model, Types::PfatBlock, Subtypes::PfatUpdateBlock) == 2);
+    CHECK(countSubtype(model, Types::PfatBlock, Subtypes::PfatScript) == 2);
+    CHECK(countSubtype(model, Types::PfatBlock, Subtypes::PfatData) == 2);
+    CHECK(countSubtype(model, Types::PfatBlock, Subtypes::PfatSignature) == 1);
+    // The first block is the first of the two blocks of the BIOS file
+    const UModelIndex firstBlock = model.index(0, 0, root);
+    CHECK(model.text(firstBlock) == "BIOS");
+    CHECK(model.rowCount(firstBlock) == 3);
+    const UModelIndex signature = findItem(model, Types::PfatBlock, Subtypes::PfatSignature);
+    REQUIRE(signature.isValid());
+    CHECK(str(model.info(signature)).find("2048") != std::string::npos);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A PFAT update with another PFAT after its blocks nests it under the outer one")
+{
+    const std::string inner = pfatFile("0 0 1;ME\n", std::vector<std::string>(1, biosGuardBlock(8, 16, false, 0)));
+    const UByteArray image =
+        toBytes(pfatFile("0 0 1;BIOS\n", std::vector<std::string>(1, biosGuardBlock(8, 16, false, 0) + inner)));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countSubtype(model, Types::Capsule, Subtypes::AmiPfatCapsule) == 2);
+    CHECK(countSubtype(model, Types::PfatBlock, Subtypes::PfatUpdateBlock) == 2);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A file that only holds the PFAT tag is not taken for an update")
+{
+    std::string file = std::string(8, 'j') + "_AMIPFAT" + std::string(64, 'j');
+    const UByteArray image = toBytes(file);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    (void)parser.parse(image);
+    CHECK(countItems(model, Types::Capsule) == 0);
+}
+
+TEST_CASE("Building an image with no changes returns its bytes")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built == image);
+}
+
+TEST_CASE("Replacing a section body changes it, and the built image parses again")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(64, 'x'))))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex section = findItem(model, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(section.isValid());
+
+    FfsOperations operations(&model);
+    UByteArray replacement(64, 'y');
+    REQUIRE(operations.replace(section, replacement, REPLACE_MODE_BODY) == U_SUCCESS);
+    CHECK(operations.getLastReplacement().isValid());
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+    CHECK(built != image);
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(countItems(builtModel, Types::File) == 1);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
+    CHECK(!hasMessage(builtParser, "checksum"));
+    // The replacement bytes are in the built image
+    CHECK(built.indexOf(UByteArray(64, 'y')) >= 0);
+}
+
+TEST_CASE("Removing a file keeps the volume and image sizes, and the freed bytes are empty")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        { ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))),
+          ffsFile(0x33, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'y'))) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::File) == 2);
+    const UModelIndex firstFile = findItem(model, Types::File, 0xFF);
+    REQUIRE(firstFile.isValid());
+
+    FfsOperations operations(&model);
+    REQUIRE(operations.remove(firstFile) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+    CHECK(model.action(firstFile) == Actions::Remove);
+    CHECK(model.action(firstFile.parent()) == Actions::Rebuild);
+    CHECK(model.action(firstFile.parent().parent()) == Actions::Rebuild);
+    CHECK(built != image);
+    CHECK(built.indexOf(UByteArray(32, 'x')) < 0);
+    CHECK(built.indexOf(UByteArray(32, 'y')) >= 0);
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(countItems(builtModel, Types::File) == 1);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
+}
+
+TEST_CASE("Replacing a whole file keeps its place and the built image parses again")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex file = findItem(model, Types::File, 0xFF);
+    REQUIRE(file.isValid());
+
+    const std::string replacementFile =
+        ffsFile(0x55, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'q')));
+    UByteArray replacement = toBytes(replacementFile);
+    FfsOperations operations(&model);
+    REQUIRE(operations.replace(file, replacement, REPLACE_MODE_AS_IS) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(countItems(builtModel, Types::File) == 1);
+    const UModelIndex builtSection = findItem(builtModel, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(builtSection.isValid());
+    CHECK(builtModel.body(builtSection) == UByteArray(32, 'q'));
+}
+
+TEST_CASE("A larger replacement file fits into the free space of its volume")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex file = findItem(model, Types::File, 0xFF);
+    REQUIRE(file.isValid());
+
+    const std::string replacementFile =
+        ffsFile(0x55, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(128, 'q')));
+    UByteArray replacement = toBytes(replacementFile);
+    FfsOperations operations(&model);
+    REQUIRE(operations.replace(file, replacement, REPLACE_MODE_AS_IS) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(countItems(builtModel, Types::File) == 1);
+    const UModelIndex builtSection = findItem(builtModel, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(builtSection.isValid());
+    CHECK(builtModel.body(builtSection) == UByteArray(128, 'q'));
+}
+
+static std::string tianoCompressData(const std::string & input)
+{
+    UINT32 size = 0;
+    if (TianoCompress(input.data(), (UINT32)input.size(), NULL, &size) != U_BUFFER_TOO_SMALL)
+        return std::string();
+    std::string output(size, '\0');
+    if (TianoCompress(input.data(), (UINT32)input.size(), &output[0], &size) != U_SUCCESS)
+        return std::string();
+    output.resize(size);
+    return output;
+}
+
+static std::string tianoSection(const std::string & data)
+{
+    const std::string compressed = tianoCompressData(data);
+    std::string header(9, '\0');
+    put(header, 0, 4 + 5 + compressed.size(), 3);
+    header[3] = EFI_SECTION_COMPRESSION;
+    put(header, 4, data.size(), 4);
+    header[8] = EFI_STANDARD_COMPRESSION;
+    return header + compressed;
+}
+
+TEST_CASE("An AMI UCP update holds its modules, and the BIOS module is parsed")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const UByteArray image = toBytes(ucpFile(std::vector<std::string>(
+        { ucpModule("@UII", 8, 8, "UCP test"), ucpModule("@NAL", 16, 16, "@/BIOS:BIOS.bin\n"),
+          ucpModule("@ROM", (UINT32)bios.size(), (UINT32)bios.size(), bios) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.type(root) == Types::Capsule);
+    CHECK(model.subtype(root) == Subtypes::AmiUcpCapsule);
+    CHECK(model.rowCount(root) == 3);
+    CHECK(countSubtype(model, Types::UcpModule, Subtypes::UcpInfoModule) == 1);
+    CHECK(countSubtype(model, Types::UcpModule, Subtypes::UcpNameListModule) == 1);
+    CHECK(countSubtype(model, Types::UcpModule, Subtypes::UcpBiosModule) == 1);
+    CHECK(countItems(model, Types::Volume) == 1);
+    CHECK(countItems(model, Types::File) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A compressed AMI UCP module is decompressed and its volume parsed")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const std::string compressed = tianoCompressData(bios);
+    REQUIRE(compressed.size() > 8);
+    UINT32 compressedSize = 0, originalSize = 0;
+    for (int i = 0; i < 4; i++)
+        compressedSize |= (UINT8)compressed[i] << (8 * i);
+    for (int i = 0; i < 4; i++)
+        originalSize |= (UINT8)compressed[4 + i] << (8 * i);
+    REQUIRE(compressedSize != originalSize);
+
+    const UByteArray image = toBytes(ucpFile(
+        std::vector<std::string>({ ucpModule("@UII", 8, 8, "UCP test"),
+                                   ucpModule("@ROM", compressedSize, originalSize, compressed.substr(8)) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex root = model.index(0, 0);
+    REQUIRE(model.subtype(root) == Subtypes::AmiUcpCapsule);
+    const UModelIndex biosModule = findItem(model, Types::UcpModule, Subtypes::UcpBiosModule);
+    REQUIRE(biosModule.isValid());
+    CHECK(model.compressed(biosModule));
+    CHECK_FALSE(model.hasEmptyUncompressedData(biosModule));
+    CHECK(countItems(model, Types::Volume) == 1);
+    CHECK(countItems(model, Types::File) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A nested AMI UCP update is kept under its module")
+{
+    const UByteArray inner = toBytes(ucpFile(std::vector<std::string>(1, ucpModule("@UII", 5, 5, "inner"))));
+    const UByteArray image = toBytes(
+        ucpFile(std::vector<std::string>({ ucpModule("@UII", 5, 5, "outer"),
+                                           ucpModule("@UAF", (UINT32)inner.size(), (UINT32)inner.size(),
+                                                     std::string(inner.constData(), (size_t)inner.size())) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countSubtype(model, Types::Capsule, Subtypes::AmiUcpCapsule) == 2);
+    CHECK(countSubtype(model, Types::UcpModule, Subtypes::UcpNestedUcpModule) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A file that starts with the UCP tag but fails its checksum is not a UCP update")
+{
+    std::string file = std::string(0x10, '\0');
+    file.replace(0, 4, "@UAF");
+    put(file, 4, 0x40, 4);
+    file += std::string(0x30, 'x');
+    const UByteArray image = toBytes(file);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    (void)parser.parse(image);
+    CHECK(countItems(model, Types::Capsule) == 0);
+}
+
+TEST_CASE("An AMI UCP update that starts with the HPU tag is parsed the same way")
+{
+    std::string hp = ucpFile(std::vector<std::string>(1, ucpModule("@UII", 8, 8, "HP test")));
+    hp.replace(0, 4, "@HPU");
+    put(hp, 8, 0, 2);
+    put(hp, 8, (UINT16)(0 - sum16(hp)), 2);
+    const UByteArray image = toBytes(hp);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.subtype(root) == Subtypes::AmiUcpCapsule);
+    CHECK(countSubtype(model, Types::UcpModule, Subtypes::UcpInfoModule) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A PFAT inside an AMI UCP BIOS module is parsed under it")
+{
+    const std::string pfat =
+        pfatFile("0 0 1;BIOS\n", std::vector<std::string>(1, biosGuardBlock(8, 16, false, 0)));
+    const UByteArray image = toBytes(
+        ucpFile(std::vector<std::string>({ ucpModule("@UII", 8, 8, "UCP test"),
+                                           ucpModule("@ROM", (UINT32)pfat.size(), (UINT32)pfat.size(), pfat) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.subtype(root) == Subtypes::AmiUcpCapsule);
+    const UModelIndex biosModule = findItem(model, Types::UcpModule, Subtypes::UcpBiosModule);
+    REQUIRE(biosModule.isValid());
+    CHECK(model.rowCount(biosModule) == 1);
+    CHECK(model.subtype(model.index(0, 0, biosModule)) == Subtypes::AmiPfatCapsule);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A UCP update after a PE image is found and wrapped with the bytes before it")
+{
+    const std::string ucp = ucpFile(std::vector<std::string>(1, ucpModule("@UII", 8, 8, "UCP test")));
+    const UByteArray image = toBytes(std::string("MZ") + std::string(0x3E, '\0') + ucp);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.type(root) == Types::Capsule);
+    CHECK(model.subtype(root) == Subtypes::VendorUpdateCapsule);
+    CHECK(model.rowCount(root) == 2);
+    CHECK(model.type(model.index(0, 0, root)) == Types::Padding);
+    CHECK(model.subtype(model.index(1, 0, root)) == Subtypes::AmiUcpCapsule);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A PFAT update after a PE image is found and wrapped with the bytes before it")
+{
+    const std::string pfat =
+        pfatFile("0 0 1;BIOS\n", std::vector<std::string>(1, biosGuardBlock(8, 16, false, 0)));
+    const UByteArray image = toBytes(std::string("MZ") + std::string(0x3E, '\0') + pfat);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.subtype(root) == Subtypes::VendorUpdateCapsule);
+    CHECK(model.rowCount(root) == 2);
+    CHECK(model.subtype(model.index(1, 0, root)) == Subtypes::AmiPfatCapsule);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("An Insyde iFlash update after a PE image is found and wrapped with the bytes before it")
+{
+    const std::string iflash = iflashImage("BIOSIMG", std::string(64, 'b'), 0);
+    const UByteArray image = toBytes(std::string("MZ") + std::string(0x3E, '\0') + iflash);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.subtype(root) == Subtypes::VendorUpdateCapsule);
+    CHECK(model.rowCount(root) == 2);
+    CHECK(model.subtype(model.index(1, 0, root)) == Subtypes::InsydeIflashCapsule);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("Removing a file before a Volume Top File is refused, as its address would change")
+{
+    const std::string vtfGuid("\x2E\x06\xA0\x1B\x79\xC7\x82\x45\x85\x66\x33\x6A\xE8\xF7\x8F\x09", 16);
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        { ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))),
+          ffsFile(0x33, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'y'))),
+          ffsFileGuid(vtfGuid, EFI_FV_FILETYPE_RAW, ffsSection(EFI_SECTION_RAW, std::string(16, 'v'))) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex firstFile = findItem(model, Types::File, 0xFF);
+    REQUIRE(firstFile.isValid());
+
+    FfsOperations operations(&model);
+    REQUIRE(operations.remove(firstFile) == U_SUCCESS);
+    FfsBuilder builder(&model);
+    UByteArray built;
+    CHECK(builder.build(model.index(0, 0), built) == U_INVALID_VOLUME);
+}
+
+TEST_CASE("Replacing a section inside a compressed volume recompresses it")
+{
+    const std::string inner = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const std::string innerSections = ffsSection(EFI_SECTION_FIRMWARE_VOLUME_IMAGE, inner);
+    const std::string compressed = tianoCompressData(innerSections);
+    REQUIRE(!compressed.empty());
+    UINT32 compSizeStored = 0;
+    for (int i = 0; i < 4; i++)
+        compSizeStored |= (UINT8)compressed[i] << (8 * i);
+    CHECK(compSizeStored + 8 == compressed.size());
+    const UByteArray image = toBytes(ffsVolume(
+        std::vector<std::string>(1, ffsFile(0x33, EFI_FV_FILETYPE_FREEFORM, tianoSection(innerSections)))));
+    const std::string sectionBytes = tianoSection(innerSections);
+    REQUIRE(sectionBytes.size() > 9);
+    CHECK((UINT8)sectionBytes[3] == EFI_SECTION_COMPRESSION);
+    CHECK((UINT32)sectionBytes.size()
+          == ((UINT8)sectionBytes[0] | ((UINT8)sectionBytes[1] << 8) | ((UINT8)sectionBytes[2] << 16)));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::Volume) == 2);
+    CHECK(countItems(model, Types::File) == 2);
+    const UModelIndex section = findItem(model, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(section.isValid());
+
+    FfsOperations operations(&model);
+    UByteArray replacement(32, 'z');
+    REQUIRE(operations.replace(section, replacement, REPLACE_MODE_BODY) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(countItems(builtModel, Types::Volume) == 2);
+    CHECK(countItems(builtModel, Types::File) == 2);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
+    const UModelIndex builtSection = findItem(builtModel, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(builtSection.isValid());
+    CHECK(builtModel.body(builtSection) == UByteArray(32, 'z'));
+}
+
+static std::string guidedSection(const UByteArray & guid, const UINT16 attributes, const std::string & body)
+{
+    std::string header(24, '\0');
+    put(header, 0, 24 + body.size(), 3);
+    header[3] = EFI_SECTION_GUID_DEFINED;
+    for (size_t i = 0; i < 16; i++)
+        header[4 + i] = guid.constData()[i];
+    put(header, 20, 24, 2);
+    put(header, 22, attributes, 2);
+    return header + body;
+}
+
+TEST_CASE("Replacing a section inside a Tiano GUIDed volume recompresses it")
+{
+    const std::string inner = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const std::string innerSections = ffsSection(EFI_SECTION_FIRMWARE_VOLUME_IMAGE, inner);
+    const std::string compressed = tianoCompressData(innerSections);
+    REQUIRE(!compressed.empty());
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1,
+        ffsFile(0x66, EFI_FV_FILETYPE_FREEFORM,
+                guidedSection(EFI_GUIDED_SECTION_TIANO, EFI_GUIDED_SECTION_PROCESSING_REQUIRED, compressed)))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::Volume) == 2);
+    const UModelIndex section = findItem(model, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(section.isValid());
+
+    FfsOperations operations(&model);
+    UByteArray replacement(32, 'u');
+    REQUIRE(operations.replace(section, replacement, REPLACE_MODE_BODY) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(countItems(builtModel, Types::Volume) == 2);
+    const UModelIndex builtSection = findItem(builtModel, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(builtSection.isValid());
+    CHECK(builtModel.body(builtSection) == UByteArray(32, 'u'));
+}
+
+static std::string lzmaCompressData(const std::string & input)
+{
+    UINT32 size = 0;
+    if (LzmaCompress(reinterpret_cast<const UINT8*>(input.data()), (UINT32)input.size(), NULL, &size, 1U << 24)
+        != U_BUFFER_TOO_SMALL)
+        return std::string();
+    std::string output(size, '\0');
+    if (LzmaCompress(reinterpret_cast<const UINT8*>(input.data()), (UINT32)input.size(),
+                     reinterpret_cast<UINT8*>(&output[0]), &size, 1U << 24)
+        != U_SUCCESS)
+        return std::string();
+    output.resize(size);
+    return output;
+}
+
+static std::string tdkEntry(const std::string & name, const UINT32 offset, const UINT32 size,
+                            const UINT32 compressed)
+{
+    std::string entry(PHOENIX_TDK_ENTRY_SIZE, '\0');
+    const size_t nameLength = name.size() < 256 ? name.size() : 255;
+    entry.replace(0, nameLength, name.substr(0, nameLength));
+    put(entry, 0x100, offset, 4);
+    put(entry, 0x104, size, 4);
+    put(entry, 0x108, compressed, 4);
+    return entry;
+}
+
+static std::string tdkFile(const std::vector<std::pair<std::string, std::string>> & files,
+                           const std::vector<UINT32> & compression, const size_t prefixSize = 0x40)
+{
+    std::string file(prefixSize, 'P');
+    file.replace(0, 2, "MZ");
+    std::vector<std::string> entries;
+    for (size_t i = 0; i < files.size(); i++) {
+        const UINT32 offset = (UINT32)file.size();
+        file += files[i].second;
+        entries.push_back(tdkEntry(files[i].first, offset, (UINT32)files[i].second.size(),
+                                   i < compression.size() ? compression[i] : 0));
+    }
+
+    const UINT32 indexSize = PHOENIX_TDK_INDEX_HEADER_SIZE
+        + PHOENIX_TDK_INDEX_DUMMY_SIZE
+        + (UINT32)entries.size() * PHOENIX_TDK_ENTRY_SIZE;
+    std::string index(PHOENIX_TDK_INDEX_HEADER_SIZE, '\0');
+    index.replace(0, PHOENIX_TDK_SIGNATURE.size(),
+                  std::string(PHOENIX_TDK_SIGNATURE.constData(), (size_t)PHOENIX_TDK_SIGNATURE.size()));
+    put(index, 8, indexSize, 4);
+    put(index, 0x0C, (UINT32)entries.size(), 4);
+    index += std::string(PHOENIX_TDK_INDEX_DUMMY_SIZE, '\0');
+    for (size_t i = 0; i < entries.size(); i++)
+        index += entries[i];
+    return file + index;
+}
+
+TEST_CASE("A Phoenix TDK packer index names the files, and a BIOS file is parsed")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const UByteArray image =
+        toBytes(tdkFile({ { "BIOS.bin", bios }, { "EC.bin", std::string(32, 'e') } }, std::vector<UINT32>(2, 0)));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.type(root) == Types::Capsule);
+    CHECK(model.subtype(root) == Subtypes::VendorUpdateCapsule);
+    CHECK(countSubtype(model, Types::PhoenixTdkIndex, Subtypes::TdkIndexEntry) == 1);
+    CHECK(countSubtype(model, Types::PhoenixTdkEntry, Subtypes::TdkFirmwareEntry) == 1);
+    CHECK(countSubtype(model, Types::PhoenixTdkEntry, Subtypes::TdkDataEntry) == 1);
+    CHECK(countItems(model, Types::Volume) == 1);
+    CHECK(countItems(model, Types::File) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A Phoenix TDK entry offset counts from the MZ header of its packer")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+
+    std::string file(0x100, 'P');
+    std::string mz(0x48, '\0');
+    mz.replace(0, 2, "MZ");
+    put(mz, 0x3C, 0x40, 4);
+    mz.replace(0x40, 4, "PE\0\0");
+    file.replace(0x100, mz.size(), mz);
+    file += std::string(0x200 - file.size(), 'Q');
+    const UINT32 dataOffset = (UINT32)file.size();
+    file += bios;
+
+    const UINT32 indexSize = PHOENIX_TDK_INDEX_HEADER_SIZE + PHOENIX_TDK_INDEX_DUMMY_SIZE + PHOENIX_TDK_ENTRY_SIZE;
+    std::string index(PHOENIX_TDK_INDEX_HEADER_SIZE, '\0');
+    index.replace(0, PHOENIX_TDK_SIGNATURE.size(), "$PACK");
+    put(index, 8, indexSize, 4);
+    put(index, 0x0C, 1, 4);
+    index += std::string(PHOENIX_TDK_INDEX_DUMMY_SIZE, '\0');
+    index += tdkEntry("BIOS.bin", dataOffset - 0x100, (UINT32)bios.size(), 0);
+    file += index;
+
+    const UByteArray image = toBytes(file);
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(model.rowCount() == 1);
+    const UModelIndex entry = findItem(model, Types::PhoenixTdkEntry, Subtypes::TdkFirmwareEntry);
+    REQUIRE(entry.isValid());
+    CHECK(model.base(entry) == 0x200);
+    CHECK(countItems(model, Types::Volume) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A Phoenix TDK .cap firmware entry is parsed as a capsule")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    std::string capsule(28, '\0');
+    for (size_t i = 0; i < 16; i++)
+        capsule[i] = EFI_CAPSULE_GUID.constData()[i];
+    put(capsule, 16, 28, 4);
+    put(capsule, 24, 28 + bios.size(), 4);
+    capsule += bios;
+
+    const UByteArray image = toBytes(tdkFile({ { "BIOS.cap", capsule } }, std::vector<UINT32>(1, 0)));
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex entry = findItem(model, Types::PhoenixTdkEntry, Subtypes::TdkFirmwareEntry);
+    REQUIRE(entry.isValid());
+    REQUIRE(model.rowCount(entry) == 1);
+    CHECK(model.subtype(model.index(0, 0, entry)) == Subtypes::UefiCapsule);
+    CHECK(countItems(model, Types::Volume) == 1);
+    CHECK(countItems(model, Types::File) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("An LZMA compressed Phoenix TDK BIOS entry is decompressed and parsed")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const std::string compressed = lzmaCompressData(bios);
+    REQUIRE(!compressed.empty());
+    const UByteArray image = toBytes(tdkFile({ { "BIOS.bin", compressed }, { "EC.bin", std::string(32, 'e') } },
+                                             std::vector<UINT32>({ 1, 0 })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex entry = findItem(model, Types::PhoenixTdkEntry, Subtypes::TdkFirmwareEntry);
+    REQUIRE(entry.isValid());
+    CHECK(model.compressed(entry));
+    CHECK_FALSE(model.hasEmptyUncompressedData(entry));
+    CHECK(model.uncompressedData(entry) == UByteArray(bios.data(), (int)bios.size()));
+    CHECK(countItems(model, Types::Volume) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+static std::string pfsGuid(const char* hex)
+{
+    std::string guid(16, '\0');
+    for (size_t i = 0; i < 16; i++) {
+        auto nibble = [](char c) -> int {
+            if (c >= '0' && c <= '9')
+                return c - '0';
+            if (c >= 'A' && c <= 'F')
+                return c - 'A' + 10;
+            return 0;
+        };
+        guid[15 - i] = (char)((nibble(hex[2 * i]) << 4) | nibble(hex[2 * i + 1]));
+    }
+    return guid;
+}
+
+static UINT8 xorBytes(const std::string & data, const size_t size)
+{
+    UINT8 value = 0;
+    for (size_t i = 0; i < size; i++)
+        value ^= (UINT8)data[i];
+    return value;
+}
+
+static std::string pfsNameInfo(const std::string & guid, const std::string & name)
+{
+    std::string info(DELL_PFS_INFO_SIZE, '\0');
+    put(info, 0, 1, 4);
+    info.replace(4, 16, guid);
+    std::string nameHeader(DELL_PFS_NAME_SIZE, '\0');
+    put(nameHeader, 0, 1, 2);
+    nameHeader[8] = 'N';
+    put(nameHeader, 0x0C, name.size(), 2);
+    std::string utf16;
+    for (size_t i = 0; i < name.size(); i++) {
+        utf16 += name[i];
+        utf16 += '\0';
+    }
+    return info + nameHeader + utf16 + std::string(2, '\0');
+}
+
+static std::string pfsEntry(const std::string & guid, const std::string & data, const std::string & metadata)
+{
+    std::string entry(DELL_PFS_ENTRY_R1_SIZE, '\0');
+    entry.replace(0, 16, guid);
+    put(entry, 0x10, 1, 4);
+    entry[0x14] = 'N';
+    put(entry, 0x18, 1, 2);
+    put(entry, 0x28, data.size(), 4);
+    put(entry, 0x30, metadata.size(), 4);
+    return entry + data + metadata;
+}
+
+static std::string pfsVolume(const std::vector<std::string> & entries)
+{
+    std::string payload;
+    for (size_t i = 0; i < entries.size(); i++)
+        payload += entries[i];
+    std::string header(DELL_PFS_VOLUME_HEADER_SIZE, '\0');
+    header.replace(0, 8, "PFS.HDR.");
+    put(header, 8, 1, 4);
+    put(header, 12, payload.size(), 4);
+    std::string footer(DELL_PFS_VOLUME_FOOTER_SIZE, '\0');
+    put(footer, 0, payload.size(), 4);
+    const UINT32 crc = (UINT32)~crc32(0, reinterpret_cast<const Bytef*>(payload.data()), (uInt)payload.size());
+    put(footer, 4, crc, 4);
+    footer.replace(8, 8, "PFS.FTR.");
+    return header + payload + footer;
+}
+
+static std::string pfsZlibSection(const std::string & volume)
+{
+    uLongf compressedSize = compressBound((uLong)volume.size());
+    std::string compressed(compressedSize, '\0');
+    if (compress2(reinterpret_cast<Bytef*>(&compressed[0]), &compressedSize,
+                  reinterpret_cast<const Bytef*>(volume.data()), (uLong)volume.size(), 9)
+        != Z_OK)
+        return std::string();
+    compressed.resize(compressedSize);
+
+    std::string header(DELL_PFS_ZLIB_HEADER_SIZE, '\0');
+    put(header, 0, compressed.size(), 4);
+    header[4] = (char)0xAA;
+    header.replace(5, DELL_PFS_SECTION_SIGNATURE.size(),
+                   std::string(DELL_PFS_SECTION_SIGNATURE.constData(), (size_t)DELL_PFS_SECTION_SIGNATURE.size()));
+    header[15] = (char)xorBytes(header, 15);
+
+    std::string footer(DELL_PFS_ZLIB_FOOTER_SIZE, '\0');
+    put(footer, 0, compressed.size(), 4);
+    footer.replace(4, DELL_PFS_FOOTER_SIGNATURE.size(),
+                   std::string(DELL_PFS_FOOTER_SIGNATURE.constData(), (size_t)DELL_PFS_FOOTER_SIGNATURE.size()));
+    footer[15] = (char)xorBytes(footer, 15);
+    return header + compressed + footer;
+}
+
+static UModelIndex findText(const TreeModel & model, const UINT8 type, const std::string & text,
+                            const UModelIndex & index = UModelIndex())
+{
+    if (index.isValid() && model.type(index) == type && str(model.text(index)) == text)
+        return index;
+    for (int i = 0; i < model.rowCount(index); i++) {
+        const UModelIndex found = findText(model, type, text, model.index(i, 0, index));
+        if (found.isValid())
+            return found;
+    }
+    return UModelIndex();
+}
+
+TEST_CASE("A Dell PFS zlib section holds its volume, entries and metadata")
+{
+    const std::string bios = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const std::string firmwareGuid(16, '\x5A');
+    const std::string nameInfoGuid = pfsGuid("E0717CE3A9BB25824B9F0DC8FD041960");
+
+    std::string metadata(DELL_PFS_METADATA_SIZE, '\0');
+    metadata.replace(0, 13, "1234,5678,END");
+    metadata.replace(501, 8, "BIOS.bin");
+
+    const std::string volume = pfsVolume(
+        std::vector<std::string>({ pfsEntry(nameInfoGuid, pfsNameInfo(firmwareGuid, "BIOS.bin"), std::string()),
+                                   pfsEntry(firmwareGuid, bios, metadata) }));
+    const std::string section = pfsZlibSection(volume);
+    REQUIRE(!section.empty());
+    const UByteArray image = toBytes(std::string("MZ") + std::string(0x3E, '\0') + section);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countSubtype(model, Types::Capsule, Subtypes::VendorUpdateCapsule) == 1);
+    CHECK(countItems(model, Types::DellPfsSection) == 1);
+    CHECK(countItems(model, Types::DellPfsVolume) == 1);
+    CHECK(countSubtype(model, Types::DellPfsEntry, Subtypes::PfsEntryBase) == 2);
+    CHECK(countSubtype(model, Types::DellPfsEntry, Subtypes::PfsEntryMetadata) == 1);
+
+    const UModelIndex entry = findText(model, Types::DellPfsEntry, "BIOS.bin");
+    REQUIRE(entry.isValid());
+    CHECK(str(model.info(entry)).find("Model IDs: 1234,5678,END") != std::string::npos);
+    CHECK(countItems(model, Types::Volume) == 1);
+    CHECK(countItems(model, Types::File) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A bare Dell PFS volume is parsed without the zlib section")
+{
+    const std::string volume = pfsVolume(
+        std::vector<std::string>(1, pfsEntry(std::string(16, '\x33'), std::string(64, 'd'), std::string())));
+    const UByteArray image = toBytes(volume);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::DellPfsVolume) == 1);
+    CHECK(countSubtype(model, Types::DellPfsEntry, Subtypes::PfsEntryBase) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+static std::string fromHex(const std::string & hex)
+{
+    std::string bytes(hex.size() / 2, '\0');
+    for (size_t i = 0; i < bytes.size(); i++) {
+        auto nibble = [](char c) -> int {
+            if (c >= '0' && c <= '9')
+                return c - '0';
+            if (c >= 'A' && c <= 'F')
+                return c - 'A' + 10;
+            if (c >= 'a' && c <= 'f')
+                return c - 'a' + 10;
+            return 0;
+        };
+        bytes[i] = (char)((nibble(hex[2 * i]) << 4) | nibble(hex[2 * i + 1]));
+    }
+    return bytes;
+}
+
+static std::string sfxTinyArchive()
+{
+    return fromHex(
+        "377abcaf271c00046860544458000000000000005200000000000000f09f3b46245f49464c41534842494f53494d4700"
+        "40000000400000005aa5f00f000000000000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000104060001095800070b01000101000c5800080a0107c5c3"
+        "18000005011119006900730066006c006100730068002e00620069006e00000019020000140a0100dfdfd35e8e8add01"
+        "150601002080a4810000");
+}
+
+TEST_CASE("An Insyde iFdPacker SFX is unpacked and its iFlash image parsed")
+{
+    const std::string archive = sfxTinyArchive();
+    const std::string prefix = std::string("MZ") + std::string(0x3E, '\0');
+    const UByteArray image = toBytes(prefix + ";!@InstallEnd@!\r\n" + archive);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countSubtype(model, Types::Capsule, Subtypes::VendorUpdateCapsule) == 1);
+    CHECK(countItems(model, Types::InsydeSfx) == 1);
+    CHECK(countItems(model, Types::InsydeSfxFile) == 1);
+    CHECK(countSubtype(model, Types::Capsule, Subtypes::InsydeIflashCapsule) == 1);
+    const UModelIndex sfx = findItem(model, Types::InsydeSfx, 0xFF);
+    REQUIRE(sfx.isValid());
+    CHECK(model.compressed(sfx));
+    CHECK_FALSE(model.hasEmptyUncompressedData(sfx));
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("An obfuscated Insyde iFdPacker SFX is deobfuscated before unpacking")
+{
+    const std::string archive = sfxTinyArchive();
+    std::string obfuscated = archive;
+    for (size_t i = 0; i < obfuscated.size(); i++) {
+        const UINT8 byte = (UINT8)obfuscated[i];
+        obfuscated[i] = (char)(byte & 0x80 ? ((byte & 0x7F) << 1) | 1 : byte << 1);
+    }
+    const UByteArray image =
+        toBytes(std::string("MZ") + std::string(0x3E, '\0') + ";!@InstallEnd@!\r\n" + obfuscated);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::InsydeSfx) == 1);
+    CHECK(countItems(model, Types::InsydeSfxFile) == 1);
+    CHECK(countSubtype(model, Types::Capsule, Subtypes::InsydeIflashCapsule) == 1);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("Replacing a section inside an LZMA GUIDed volume recompresses it")
+{
+    const std::string inner = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const std::string innerSections = ffsSection(EFI_SECTION_FIRMWARE_VOLUME_IMAGE, inner);
+    const std::string compressed = lzmaCompressData(innerSections);
+    REQUIRE(!compressed.empty());
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1,
+        ffsFile(0x77, EFI_FV_FILETYPE_FREEFORM,
+                guidedSection(EFI_GUIDED_SECTION_LZMA, EFI_GUIDED_SECTION_PROCESSING_REQUIRED, compressed)))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::Volume) == 2);
+    const UModelIndex section = findItem(model, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(section.isValid());
+
+    FfsOperations operations(&model);
+    UByteArray replacement(32, 'l');
+    REQUIRE(operations.replace(section, replacement, REPLACE_MODE_BODY) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(countItems(builtModel, Types::Volume) == 2);
+    const UModelIndex builtSection = findItem(builtModel, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(builtSection.isValid());
+    CHECK(builtModel.body(builtSection) == UByteArray(32, 'l'));
+}
+
+TEST_CASE("Replacing a section inside an LZMA compressed volume recompresses it")
+{
+    const std::string inner = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    const std::string innerSections = ffsSection(EFI_SECTION_FIRMWARE_VOLUME_IMAGE, inner);
+    const std::string compressed = lzmaCompressData(innerSections);
+    REQUIRE(!compressed.empty());
+
+    std::string sectionHeader(9, '\0');
+    put(sectionHeader, 0, 9 + compressed.size(), 3);
+    sectionHeader[3] = EFI_SECTION_COMPRESSION;
+    put(sectionHeader, 4, innerSections.size(), 4);
+    sectionHeader[8] = EFI_CUSTOMIZED_COMPRESSION;
+    const UByteArray image = toBytes(ffsVolume(
+        std::vector<std::string>(1, ffsFile(0x44, EFI_FV_FILETYPE_FREEFORM, sectionHeader + compressed))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::Volume) == 2);
+    const UModelIndex section = findItem(model, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(section.isValid());
+
+    FfsOperations operations(&model);
+    UByteArray replacement(32, 'w');
+    REQUIRE(operations.replace(section, replacement, REPLACE_MODE_BODY) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(countItems(builtModel, Types::Volume) == 2);
+    const UModelIndex builtSection = findItem(builtModel, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(builtSection.isValid());
+    CHECK(builtModel.body(builtSection) == UByteArray(32, 'w'));
+}
+
+// A Dell PKG of one 7zXZ section: a TAR with a text file, a bare PFS volume and a CAB that holds another PFS
+static std::string dellPkgTestImage()
+{
+    return fromHex(
+        "4a554e4b4a554e4b4a554e4b4a554e4b72135500000000000000000000000000ac0100000100000044454c4c00000000"
+        "6d64352d69732d6e6f742d646566696efd377a585a000004e6d6b4460200210116000000742fe5a3e027ff016b5d0039"
+        "1948486afea3a21dca7d6078fa0c702e6978a5ee5bace25f921c43760739fb3740abc01beb6ce712925d0770a5eab2d6"
+        "d970bfe736e08a9d8d36f7fcbcb374c7de4aa3f8f8a9cd105540f063c34777999b1b28cdefea499913b177f1f7cfbc43"
+        "a42ee943ba107b91b8ac08c3d1191a846618cb58f38a46f3bcc5d420ac95d221ca58f0178f65aa94ce193f4680fa702d"
+        "4e3767d243ccb2c8dcadc842ab8885b75ea9ae518f289c5941052bd8cf53cd20050c3dbc2fbe3d59bf855cb8eb652b9a"
+        "77597db2a901668dfd6f07c4f843a43fb87bf391e9275d87315c52f88f264b93ed8117470eca2fe77ae4b408880cbc4b"
+        "7959db06f966eabb57dbcbf9a70d7027fb2b697b6e2edfbb64166eef3d4b33a7de19ecf67ea2907e9f976e6dbec0b1ca"
+        "ea0692721b132b40b294dc878c30150a8090e697e53ca64301c2cc61a1f4a19115d41cfa6d52674b3ec78f52f7b1b176"
+        "659aa57c3df538be5a8a7ee300611863cde16a506e970069520000005b968f5bce5899df0001870380500000e612a506"
+        "b1c467fb020000000004595a545241494c545241494c545241494c54");
+}
+
+TEST_CASE("A Dell PKG section is decompressed to a TAR and its PFS images are parsed")
+{
+    const UByteArray image = toBytes(dellPkgTestImage());
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countSubtype(model, Types::Capsule, Subtypes::VendorUpdateCapsule) == 3);
+    CHECK(countItems(model, Types::DellPkgSection) == 1);
+    CHECK(countSubtype(model, Types::DellPkgFile, Subtypes::PkgTarHeader) == 3);
+    CHECK(countSubtype(model, Types::DellPkgFile, Subtypes::PkgTarFile) == 3);
+    CHECK(countSubtype(model, Types::DellPkgFile, Subtypes::PkgCabFile) == 1);
+    CHECK(countItems(model, Types::DellPfsVolume) == 2);
+    CHECK(countSubtype(model, Types::DellPfsEntry, Subtypes::PfsEntryBase) == 4);
+
+    const UModelIndex section = findItem(model, Types::DellPkgSection, 0xFF);
+    REQUIRE(section.isValid());
+    CHECK(model.compressed(section));
+    CHECK_FALSE(model.hasEmptyUncompressedData(section));
+
+    // The CAB file item is the parent of its member, and it carries the decompressed members
+    const UModelIndex member = findText(model, Types::DellPkgFile, "inner.bin");
+    REQUIRE(member.isValid());
+    const UModelIndex cab = member.parent();
+    REQUIRE(cab.isValid());
+    CHECK(model.compressed(cab));
+    CHECK_FALSE(model.hasEmptyUncompressedData(cab));
+    CHECK(ParserInvariants(&model).verify(image).empty());
+
+    // The LVFS/FWUPD CAB flavour of a section differs in the first header byte only
+    UByteArray lvfsImage = image;
+    lvfsImage[0x10] = (char)0x73;
+    TreeModel lvfsModel;
+    FfsParser lvfsParser(&lvfsModel);
+    REQUIRE(lvfsParser.parse(lvfsImage) == U_SUCCESS);
+    CHECK(countItems(lvfsModel, Types::DellPkgSection) == 1);
+    CHECK(ParserInvariants(&lvfsModel).verify(lvfsImage).empty());
 }

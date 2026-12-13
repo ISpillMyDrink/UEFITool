@@ -2,6 +2,20 @@
 
 Instructions for coding agents working on UEFITool (the `new_engine` branch and branches off it).
 
+## Environment
+
+This checkout is the **UEFITool RS** fork. It is not pushed to `LongSoft/UEFITool`; commits stay local unless the
+user asks for a push. The only remote is `upstream`, with its push URL disabled; add a fork remote first.
+
+All local data stays inside the repository, under `.local/`, which is gitignored:
+- `.local/corpus`: real firmware images and their snapshots (`UEFITOOL_CORPUS`);
+- `.local/builds`: build trees (`UEFITOOL_BUILDS`);
+- `.local/tools`: external tools and virtual environments (`UEFITOOL_CORPUS_TOOLS`);
+- `.local/fuzz`: fuzzing campaigns (`UEFITOOL_FUZZ`).
+
+Code, documentation, skills and scripts must not point outside the repository. Never commit or upload anything
+under `.local/`.
+
 ## What this is
 
 UEFITool parses UEFI firmware images into a tree. The same engine drives three programs:
@@ -13,7 +27,9 @@ The engine is in `common/`. It builds with Qt types (`QByteArray`, `QString`) or
 (`ubytearray.h`, `ustring.h` on bstrlib). Every change must work both ways.
 
 - **`ffsparser.cpp`:**
-  - images, capsules, Intel descriptors, volumes, files, sections and raw areas;
+  - images, capsules, vendor update containers (Insyde iFlash, Insyde iFdPacker SFX, AMI BIOS Guard PFAT, AMI
+    UCP, Phoenix TDK packer, Dell PFS and Dell ThinOS PKG), Intel descriptors, volumes, files, sections and raw
+    areas;
   - BPDT, CPD and IFWI;
   - the AMD PSP parser (`pspParse*`, `parseAMDImage`).
 - **Format parsers:** `meparser.cpp`, `nvramparser.cpp` (NVAR, VSS, EVSA, FTW, Phoenix, Insyde, Apple stores)
@@ -38,7 +54,13 @@ The engine is in `common/`. It builds with Qt types (`QByteArray`, `QString`) or
   - no two items overlap.
 
   A violation is a parser bug.
-- **Not implemented yet:** image reconstruction (`ffsbuilder.*`, `ffsops.*`).
+- **Image reconstruction (`ffsbuilder.*`, `ffsops.*`):** the builder rebuilds images, capsules, regions, volumes,
+  files and sections from the items in the tree. Items are still immutable: a replacement is parsed as a new
+  item after the old one, the old item is marked `Remove` and the new one `Replace`, and the builder follows the
+  actions. Replacing a region, volume, file or section and removing a file or section are supported, together
+  with recompressing Tiano, EFI 1.1 and LZMA sections. Zlib, Gzip and Brotli compressed GUIDed sections can't
+  be rebuilt. A volume whose files would move refuses to rebuild when a Volume Top File would move with them;
+  FIT table addresses are not updated.
 
 ## Building
 
@@ -50,7 +72,8 @@ The engine is in `common/`. It builds with Qt types (`QByteArray`, `QString`) or
   - snapshot, treecheck and Qt model tests over a local firmware corpus;
   - libFuzzer targets;
   - options `UEFITOOL_TESTS_USE_QT`, `UEFITOOL_TESTS_SANITIZE`, `UEFITOOL_TESTS_FUZZ` and `UEFITOOL_CORPUS`.
-- **Corpus:** it holds vendor binaries, is not in this repository, and must never be committed or uploaded.
+- **Corpus:** real firmware lives under `.local/corpus`, inside the checkout but gitignored. Never commit or upload it.
+- **GUI smoke checks:** `tools/gui-smoke/run.sh [IMAGE]` against the `gui-qt5` build; see its README.
 
 ## Rules for code
 

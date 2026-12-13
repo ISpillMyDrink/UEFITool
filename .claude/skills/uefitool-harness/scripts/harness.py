@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """UEFITool regression harness steps: build, check, review changes, record, run the suites, commit.
 
-Run with python3 -I from anywhere. The repo is the checkout this script is in; corpus ~/UEFITool-corpus,
-builds ~/UEFITool-builds (UEFITOOL_CORPUS and UEFITOOL_BUILDS override them). CMake builds use Ninja when it
+Run with python3 -I from anywhere. The repo is the checkout this script is in; corpus <repo>/.local/corpus,
+builds <repo>/.local/builds (UEFITOOL_CORPUS and UEFITOOL_BUILDS override them). CMake builds use Ninja when it
 is on PATH, unless CMAKE_GENERATOR is set. Qt 5 is the first Qt 5 qmake among UEFITOOL_QMAKE5, qmake-qt5 and
 qmake on PATH, and Homebrew's qt@5. The fuzz build uses CC and CXX, Homebrew's LLVM, or clang on PATH.
   build   [--only plain,qt,san,fuzz|all] [--clean]   configure (first time) and build the test builds; also qt5
@@ -77,10 +77,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import commits, coverage, info_audit, lint, snapread  # noqa: E402
 
-HOME = os.path.expanduser('~')
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..'))
-CORPUS = os.environ.get('UEFITOOL_CORPUS', os.path.join(HOME, 'UEFITool-corpus'))
-BUILDS = os.environ.get('UEFITOOL_BUILDS', os.path.join(HOME, 'UEFITool-builds'))
+CORPUS = os.environ.get('UEFITOOL_CORPUS', os.path.join(REPO, '.local', 'corpus'))
+BUILDS = os.environ.get('UEFITOOL_BUILDS', os.path.join(REPO, '.local', 'builds'))
 SNAPSHOTS_PY = os.path.join(REPO, 'tests', 'snapshot', 'snapshots.py')
 
 # Build kind -> extra CMake options. Qt 6 is found the usual way, through CMAKE_PREFIX_PATH or PATH.

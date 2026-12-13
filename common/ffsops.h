@@ -29,6 +29,8 @@ public:
 
     std::vector<std::pair<UString, UModelIndex>> getMessages() const { return messagesVector; }
     void clearMessages() { messagesVector.clear(); }
+    // The item a replacement added, which takes the place of the one it replaced in the built image
+    UModelIndex getLastReplacement() const { return lastReplacement; }
 
     USTATUS extract(const UModelIndex & index, UString & name, UByteArray & extracted, const UINT8 mode);
     USTATUS replace(const UModelIndex & index, UByteArray & data, const UINT8 mode);
@@ -38,6 +40,7 @@ public:
 
 private:
     TreeModel* model;
+    UModelIndex lastReplacement;
 
     std::vector<std::pair<UString, UModelIndex>> messagesVector;
 

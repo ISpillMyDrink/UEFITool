@@ -1,9 +1,10 @@
-# UEFITool
+# UEFITool RS
 
-UEFITool is a viewer and editor of firmware images conforming to UEFI Platform Interface (PI) Specifications.
+UEFITool RS is a repair-shop fork of UEFITool, a viewer and editor of firmware images conforming to UEFI Platform
+Interface (PI) Specifications. The fork stays local and is not pushed to the upstream repository. The command-line
+tool names and the engine keep the `UEFITool` names for compatibility.
 
-![UEFITool icon](https://raw.githubusercontent.com/LongSoft/UEFITool/new_engine/UEFITool/icons/uefitool_64x64.png "UEFITool icon")  
-[![CI Status](https://github.com/LongSoft/UEFITool/actions/workflows/main.yml/badge.svg?branch=new_engine)](https://github.com/LongSoft/UEFITool/actions)
+![UEFITool RS icon](UEFITool/icons/uefitool_64x64.png "UEFITool RS icon")
 
 
 ## Very Brief Introduction to UEFI
@@ -20,10 +21,49 @@ Project development started in the middle of 2013 because of the lack of cross-p
 
 In the beginning of 2015 the major refactoring round was started to make the program compatible with newer UEFI features including FFSv3 volumes and fixed image elements. 
 The new engine (NE) is released as versions A1 and newer, with the following features still missing:
-* Editor part, i.e. image reconstruction routines
 * Console tools for image modification (UEFIPatch and UEFIReplace exist only for the old engine)
 
 The missing parts are in development.
+
+## Image editing
+
+The new engine can rebuild an image in the tree after items were replaced or removed, and save the result:
+* **Replace** a region, volume, file or section as is, or replace the body of a file or section with another file.
+* **Remove** a file or section. The freed space becomes free space at the end of its volume, and the image keeps its size.
+* **Rebuild** marks an item and its parents for reconstruction without changing anything else.
+* **Save modified image** writes the rebuilt image to a file, recalculating file and volume checksums and recompressing LZMA and Tiano compressed sections.
+
+The image keeps its size, as flash images must. Replacing with larger data is possible when the free space of the volume has room for it. Sections compressed with Zlib, Gzip or Brotli can't be rebuilt.
+
+Removing a file or changing its size moves the files after it. The builder refuses that when a Volume Top File would move, as its fixed address would change, but addresses in the FIT table are not updated, so a same-size replacement is the safe repair edit.
+
+## Update files and capsules
+
+Besides UEFI capsules, Aptio capsules and Toshiba capsules, the parser recognizes the update containers flash tools write:
+* **Insyde iFlash** (`$_IFLASH`) images, including files that hold several images, such as the BIOS and ME images.
+* **Insyde iFdPacker SFX** executables, with their 7-Zip archive unpacked in memory, obfuscation removed, every file listed, and the inner iFlash image parsed. Encrypted SFX archives are detected but not unpacked; 7-Zip with the Insyde password is needed for those.
+* **AMI BIOS Guard PFAT** (`_AMIPFAT`) updates, with their blocks, BIOS Guard scripts, data and signatures.
+* **AMI UCP** (`@UAF`/`@HPU`) utility update files, with their modules, compressed modules decompressed into the tree, and nested UCP, PFAT and Insyde updates parsed in place.
+* **Phoenix TDK packer** (`$PACK`) executables, with their files, LZMA-compressed firmware decompressed into the tree, and `.cap` firmware parsed as capsules.
+* **Dell PFS** updates, with their zlib sections decompressed, PFS volumes, entries, file names, versions and metadata parsed, and nested PFS volumes and firmware images parsed in place.
+* **Dell ThinOS PKG** packages, with their 7zXZ sections decompressed to the TAR they hold, MSZIP and stored CAB files unpacked, and the PFS images inside parsed in place.
+
+Vendor executables that carry an update after their PE image are scanned for UCP, PFAT and iFlash updates, and the bytes before the update are kept as padding under a vendor-update item.
+
+The blocks and images are tree items, so they can be extracted one by one or rebuilt with the image. Vendor update containers themselves are not rebuilt: extract the image they hold and edit it on its own.
+
+## UEFI Repair Guide
+
+The GUI has a **Help → UEFI Repair Guide** window and a **Repair Guide for Selected Item** action in the tree's
+context menu. It shows short summaries for extracting vendor updates, stitching partial images, Boot Guard and
+the FIT, flash regions, ME and PSP, NVRAM, serial information, corrupt sections and EC firmware, with links to
+the matching pages of [ISpillMyDrink's UEFI Repair Guide](https://github.com/ISpillMyDrink/UEFI-Repair-Guide/wiki).
+The selected item opens the topic that fits it: Boot Guard markings open the Boot Guard page, ME and AMD
+directory regions open theirs, NVRAM stores open the NVRAM page, and other items open the update extraction page.
+
+The summaries are original text and are checked against this tree; the wiki itself is not copied or bundled.
+The audit, including which pages are only placeholders and which claims are not used, is in
+`.claude/skills/uefitool-harness/references/repair-guide.md`.
 
 ## Derived projects
 
@@ -49,8 +89,8 @@ You can either use [pre-built binaries](https://github.com/LongSoft/UEFITool/rel
 
 ## Known issues
 
-* Image editing is currently only possible using an outdated and unsupported UEFITool 0.28 (`old_engine` branch) and the tools based on it (`UEFIReplace`, `UEFIPatch`). This is the top priority [issue #67](https://github.com/LongSoft/UEFITool/issues/67), which is being worked on, albeit slowly (due to the amount of coding and testing required to implement it correctly). 
-* Some vendor-specific firmware update files can be opened incorrectly or can't be opened at all. This includes encrypted HP update files, Dell HDR and EXE files, some InsydeFlash FD files and so on. Enabling support for such files will require massive amount of reverse-engineering which is almost pointless because the updated image can be obtained from BIOS chip where it's already decrypted and unpacked.
+* Image editing rebuilds the image from the tree, so a replacement must fit the free space of its volume, and sections compressed with Zlib, Gzip or Brotli can't be rebuilt. The old engine (`old_engine` branch) and the tools based on it (`UEFIReplace`, `UEFIPatch`) remain an alternative for their patch format and command-line interface.
+* Some vendor-specific firmware update files can be opened incorrectly or can't be opened at all. This includes encrypted HP update files, Dell HDR containers, Dell EXE files that are not PFS or PKG, some InsydeFlash FD files and so on. Enabling support for such files will require massive amount of reverse-engineering which is almost pointless because the updated image can be obtained from BIOS chip where it's already decrypted and unpacked.
 * Intel Firmware Interface Table (FIT) editing is not supported right now. FIT contains pointers to various image components that must be loaded before executing the first CPU instruction from the BIOS chip. Those components include CPU microcode updates, binaries and settings used by BIOS Guard and Boot Guard technologies and some other stuff. More information on FIT can be obtained [here](https://edc.intel.com/content/www/us/en/design/products-and-solutions/software-and-services/firmware-and-bios/firmware-interface-table/firmware-interface-table/).
 * Windows builds of `UEFIExtract` and `UEFIFind` might encounter an issue with folder paths being longer than 260 bytes (`MAX_PATH`) on some input files (see [issue #363](https://github.com/LongSoft/UEFITool/issues/363)). This is a [known Windows limitation](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry), that can be fixed by enabling long paths support via Windows Registry and adding a manifest to the executable file that requires such support. `UEFIExtract` has the required manifest additions since version `A67`, and the required registry file is provided by Microsoft on the page linked above, but this workaround is only available starting with Windows 10 version 1607.   
 

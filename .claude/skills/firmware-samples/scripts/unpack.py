@@ -110,7 +110,10 @@ def sha256(path):
 # Firmware hints: signatures UEFITool's parser recognizes
 HINTS = {
     b'_FVH': 'fv', b'\x5a\xa5\xf0\x0f': 'ifd', b'$FPT': 'fpt', b'$BPDT': 'bpdt',
-    b'$CPD': 'cpd', b'$_IFLASH': 'iflash',
+    b'$CPD': 'cpd', b'$_IFLASH': 'iflash', b'_AMIPFAT': 'ami_pfat', b'@UAF': 'ami_ucp', b'@HPU': 'ami_ucp',
+    b'$PACK': 'phoenix_tdk', b'\xEE\xAA\x76\x1B\xEC\xBB\x20\xF1\xE6\x51': 'dell_pfs',
+    b'\x72\x13\x55\x00': 'dell_pkg', b'\x73\x13\x55\x00': 'dell_pkg',
+    b';!@InstallEnd@!': 'insyde_sfx',
     b'\xbd\x86\x66\x3b\x76\x0d\x30\x40\xb7\x0e\xb5\x51\x9e\x2f\xc5\xa0': 'capsule',
     b'\x8b\xa6\x3c\x4a\x23\x77\xfb\x48\x80\x3d\x57\x8c\xc1\xfe\xc4\x4d': 'aptio_capsule_signed',
     b'\x90\xbb\xee\x14\x0a\x89\xdb\x43\xae\xd1\x5d\x3c\x45\x88\xa4\x18': 'aptio_capsule',

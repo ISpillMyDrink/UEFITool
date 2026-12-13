@@ -46,6 +46,42 @@ extern const UByteArray APTIO_UNSIGNED_CAPSULE_GUID // 14EEBB90-890A-43DB-AED1-5
 // AMI firmware key file GUID
 extern const UByteArray AMI_FW_KEY_FILE_GUID // 3FEEC852-F14C-4E7F-97FD-4C3A8C5BBECC
     ("\x52\xC8\xEE\x3F\x4C\xF1\x7F\x4E\x97\xFD\x4C\x3A\x8C\x5B\xBE\xCC", 16);
+// Insyde iFlash image signature
+extern const UByteArray INSYDE_IFLASH_SIGNATURE // "$_IFLASH"
+    ("$_IFLASH", 8);
+// AMI BIOS Guard PFAT tag and the first line of its header text
+extern const UByteArray AMI_PFAT_TAG // "_AMIPFAT"
+    ("_AMIPFAT", 8);
+extern const UByteArray AMI_PFAT_HEADER_TEXT // "AMI_BIOS_GUARD_FLASH_CONFIGURATIONS"
+    ("AMI_BIOS_GUARD_FLASH_CONFIGURATIONS", 35);
+// AMI UCP container and module tags
+extern const UByteArray UCP_CONTAINER_TAG_UAF // "@UAF"
+    ("@UAF", 4);
+extern const UByteArray UCP_CONTAINER_TAG_HPU // "@HPU"
+    ("@HPU", 4);
+extern const UByteArray UCP_MODULE_TAG_UII // "@UII"
+    ("@UII", 4);
+extern const UByteArray UCP_MODULE_TAG_NAL // "@NAL"
+    ("@NAL", 4);
+// Phoenix TDK packer index signature
+extern const UByteArray PHOENIX_TDK_SIGNATURE // "$PACK"
+    ("$PACK", 5);
+// Dell PFS zlib section and volume signatures
+extern const UByteArray DELL_PFS_SECTION_SIGNATURE // header bytes 5..14
+    ("\xEE\xAA\x76\x1B\xEC\xBB\x20\xF1\xE6\x51", 10);
+extern const UByteArray DELL_PFS_FOOTER_SIGNATURE // footer bytes 4..14
+    ("\xEE\xAA\xEE\x8F\x49\x1B\xE8\xAE\x14\x37\x90", 11);
+extern const UByteArray DELL_PFS_VOLUME_HEADER_TAG // "PFS.HDR."
+    ("PFS.HDR.", 8);
+extern const UByteArray DELL_PFS_VOLUME_FOOTER_TAG // "PFS.FTR."
+    ("PFS.FTR.", 8);
+// Dell ThinOS PKG section header, XZ stream and Microsoft Cabinet signatures
+extern const UByteArray DELL_PKG_SECTION_SIGNATURE // header bytes 1..3
+    ("\x13\x55\x00", 3);
+extern const UByteArray DELL_PKG_XZ_SIGNATURE // XZ magic, the first byte is FDh
+    ("7zXZ", 4);
+extern const UByteArray DELL_CAB_SIGNATURE // "MSCF"
+    ("MSCF", 4);
 // Standard file system GUIDs
 extern const UByteArray EFI_FIRMWARE_FILE_SYSTEM_GUID // 7A9354D9-0468-444A-81CE-0BF617D890DF
     ("\xD9\x54\x93\x7A\x68\x04\x4A\x44\x81\xCE\x0B\xF6\x17\xD8\x90\xDF", 16);
