@@ -5755,6 +5755,9 @@ USTATUS FfsParser::parseSections(const UByteArray & sections, const UModelIndex 
                 // Show message
                 msg(usprintf("%s: non-UEFI data found in sections area", __FUNCTION__), dataIndex);
 
+                // The opaque part can still hold a volume or an image a vendor put there without a section
+                (void)parseRawArea(dataIndex);
+
                 // Exit from parsing loop
                 break;
             }

@@ -1268,6 +1268,21 @@ TEST_CASE("Erasing a file keeps its size and every later offset")
     CHECK(ParserInvariants(&builtModel).verify(built).empty());
 }
 
+TEST_CASE("A volume in the non-UEFI part of a file's section area is found")
+{
+    const std::string inner = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x33, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'y')))));
+    std::string body("\x02\x00\x00\x26", 4); // A section size below its own header, so the rest is non-UEFI
+    body += inner;
+    const UByteArray image =
+        toBytes(ffsVolume(std::vector<std::string>(1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, body))));
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::Volume) == 2);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
 TEST_CASE("A raw section holding several ACPI definition blocks parses all of them")
 {
     const std::string tables = acpiTable("SSDT", std::string(24, 'a')) + acpiTable("SSDT", std::string(16, 'b'));
