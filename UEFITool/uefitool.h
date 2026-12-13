@@ -63,6 +63,7 @@
 class BruteForceFindsDelegate;
 class QCheckBox;
 class QCloseEvent;
+class QLabel;
 class QSortFilterProxyModel;
 
 namespace Ui {
@@ -221,6 +222,7 @@ private:
     BruteForceFindsDelegate* findsDelegate;
     QAction* repairGuideAction;
     QAction* repairGuideItemAction;
+    QLabel* statusSummaryLabel;
 
     // The Virtual view is a separate model, rebuilt from the Physical edits and parsed derived views
     TreeModel* virtualModel;
@@ -248,6 +250,7 @@ private:
     void contextMenuEvent(QContextMenuEvent* event);
     void closeEvent(QCloseEvent* event) override;
     void updateWindowTitle();
+    void updateStatusSummary();
     void updateRecentFilesMenu(const QString & fileName = QString());
     bool checkDock(QDockWidget* const dock);
     void showParserMessages();

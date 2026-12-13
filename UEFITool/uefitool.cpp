@@ -135,6 +135,24 @@ static bool hasItemType(const TreeModel & tree, const UModelIndex & index, const
     return false;
 }
 
+static void countImageItems(const TreeModel* tree, const QModelIndex & index, int & regions, int & volumes,
+                            int & files, int & edits)
+{
+    if (!index.isValid())
+        return;
+    switch (tree->type(index)) {
+        case Types::Region: regions++; break;
+        case Types::Volume: volumes++; break;
+        case Types::File:   files++; break;
+        default:            break;
+    }
+    const UINT8 action = tree->action(index);
+    if (action == Actions::Replace || action == Actions::Remove || action == Actions::Erase)
+        edits++;
+    for (int i = 0; i < tree->rowCount(index); i++)
+        countImageItems(tree, tree->index(i, 0, index), regions, volumes, files, edits);
+}
+
 static int countAllItems(const TreeModel* tree, const QModelIndex & index)
 {
     if (!index.isValid())
@@ -398,6 +416,10 @@ UEFITool::UEFITool(QWidget* parent)
     setStyle(new DockProxyStyle(style()));
     setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
     ui->hexViewWidgetContents->layout()->addWidget(&selectedHexView);
+
+    // The status bar keeps a summary of what is open and what a save would write
+    statusSummaryLabel = new QLabel(tr("No image opened"), this);
+    ui->statusBar->addPermanentWidget(statusSummaryLabel);
 
     // The inspector shows short values, so it must not take the room the trees need
     ui->infoDock->setMinimumWidth(240);
@@ -2032,6 +2054,27 @@ void UEFITool::updateWindowTitle()
                        .arg(version)
                        .arg(fileInfo.fileName())
                        .arg(imageEdited ? tr(" *") : QString()));
+    updateStatusSummary();
+}
+
+void UEFITool::updateStatusSummary()
+{
+    if (!statusSummaryLabel)
+        return;
+    if (!model || model->rowCount() == 0) {
+        statusSummaryLabel->setText(tr("No image opened"));
+        return;
+    }
+
+    int regions = 0, volumes = 0, files = 0, edits = 0;
+    countImageItems(model, model->index(0, 0), regions, volumes, files, edits);
+    const double megabytes = parsedImage.size() / (1024.0 * 1024.0);
+    statusSummaryLabel->setText(tr("%1 MB · %2 regions · %3 volumes · %4 files · %5 edits")
+                                    .arg(QString::number(megabytes, 'f', 1))
+                                    .arg(regions)
+                                    .arg(volumes)
+                                    .arg(files)
+                                    .arg(edits));
 }
 
 void UEFITool::closeEvent(QCloseEvent* event)
@@ -2383,6 +2426,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
     QModelIndex root = model->index(0, 0, QModelIndex());
     ui->structureTreeView->selectionModel()->select(
         root, QItemSelectionModel::Select | QItemSelectionModel::Rows | QItemSelectionModel::Clear);
+    updateStatusSummary();
 
     // After a brute-force search its tab is in front, over the FIT and security ones filled after it, the tree
     // shows the first item it found, and the status bar how many items it found, as its last message does
