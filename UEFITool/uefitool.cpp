@@ -2468,6 +2468,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
 
     // Open the physical tree down to the first parsed image, which in a vendor container or an installer
     // wrapper can be several items deep, so the firmware is visible without hunting for it
+    ui->structureTreeView->expandToDepth(1);
     std::vector<FlashableImage> physicalImages;
     for (int i = 0; i < model->rowCount(); i++)
         collectFlashableImages(*model, model->index(i, 0), physicalImages);
