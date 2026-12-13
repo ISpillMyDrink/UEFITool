@@ -39,7 +39,7 @@ The image keeps its size, as flash images must. Replacing with larger data is po
 
 An edit inside a range that Boot Guard or the vendor hashes asks for confirmation before the build, and an edit that moves a FIT target or changes a protected hash is reported by the post-build check. Removing a file or changing its size moves the files after it; the builder refuses that when a Volume Top File would move, as its fixed address would change.
 
-The title shows a star while edits are unsaved, closing the window offers to save, discard or cancel, and the status bar counts the image's regions, volumes, files and edits.
+**File > Verify image** runs the same checks on the current edits without writing a file. The title shows a star while edits are unsaved, closing the window offers to save, discard or cancel, and the status bar counts the image's regions, volumes, files and edits.
 
 ## Physical and Virtual views
 
