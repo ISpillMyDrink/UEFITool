@@ -62,6 +62,7 @@
 
 class BruteForceFindsDelegate;
 class QCheckBox;
+class QCloseEvent;
 class QSortFilterProxyModel;
 
 namespace Ui {
@@ -215,6 +216,7 @@ private:
     bool markingEnabled;
     bool bruteForceRequested;
     bool parsing;
+    bool imageEdited;
     QElapsedTimer progressTimer;
     BruteForceFindsDelegate* findsDelegate;
     QAction* repairGuideAction;
@@ -242,6 +244,8 @@ private:
     void dragEnterEvent(QDragEnterEvent* event);
     void dropEvent(QDropEvent* event);
     void contextMenuEvent(QContextMenuEvent* event);
+    void closeEvent(QCloseEvent* event) override;
+    void updateWindowTitle();
     void updateRecentFilesMenu(const QString & fileName = QString());
     bool checkDock(QDockWidget* const dock);
     void showParserMessages();
@@ -260,6 +264,7 @@ private slots:
     void extractVirtual();
     void virtualContextMenu(const QPoint & position);
     void toggleVirtualOnlyChanges(bool enabled);
+    bool verifyBuiltImage(const UByteArray & image, QString & failure);
     void showBuilderMessages();
 
     void recursivelyUpdateItemExpandedState(QModelIndex root, bool state);

@@ -20,6 +20,7 @@
 #include "../common/digest/sha1.h"
 #include "../common/digest/sha2.h"
 #include "../common/digest/sm3.h"
+#include "../common/parserinvariants.h"
 
 #if QT_VERSION_MAJOR >= 6
 #include <QStyleHints>
@@ -28,6 +29,7 @@
 #include <QHeaderView>
 #include <QStyledItemDelegate>
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QHBoxLayout>
 #include <QItemSelection>
 #include <QSignalBlocker>
@@ -108,6 +110,28 @@ protected:
 private:
     bool onlyChanges;
 };
+
+// The items of the edited tree that the builder will keep, and those of a fresh parse of the built bytes: a
+// removed item takes its whole subtree with it
+static int countKeptItems(const TreeModel* tree, const QModelIndex & index)
+{
+    if (!index.isValid() || tree->action(index) == Actions::Remove)
+        return 0;
+    int count = 1;
+    for (int i = 0; i < tree->rowCount(index); i++)
+        count += countKeptItems(tree, tree->index(i, 0, index));
+    return count;
+}
+
+static int countAllItems(const TreeModel* tree, const QModelIndex & index)
+{
+    if (!index.isValid())
+        return 0;
+    int count = 1;
+    for (int i = 0; i < tree->rowCount(index); i++)
+        count += countAllItems(tree, tree->index(i, 0, index));
+    return count;
+}
 
 // Table rows sort by the text of the column clicked, except a row marked to stay first, such as the FIT's own
 // header entry. Qt sorts the other way by swapping the items it compares, so the order decides the answer
@@ -585,6 +609,9 @@ void UEFITool::init()
         if (wayland)
             dock->setFeatures(dock->features() & ~QDockWidget::DockWidgetFloatable);
     }
+
+    // A new parse starts without edits
+    imageEdited = false;
 
     // Set window title
     setWindowTitle(tr("%1 %2").arg(tr(PROGRAM_NAME)).arg(version));
@@ -1485,6 +1512,8 @@ void UEFITool::replace(const UINT8 mode)
         ui->structureTreeView->scrollTo(replaced, QAbstractItemView::PositionAtCenter);
     }
     ui->statusBar->showMessage(tr("Replaced, the image is ready to be saved"), 5000);
+    imageEdited = true;
+    updateWindowTitle();
     scheduleVirtualRefresh();
 }
 
@@ -1501,6 +1530,8 @@ void UEFITool::rebuild()
         return;
     }
     ui->statusBar->showMessage(tr("Marked for rebuilding"), 5000);
+    imageEdited = true;
+    updateWindowTitle();
     scheduleVirtualRefresh();
 }
 
@@ -1517,6 +1548,8 @@ void UEFITool::remove()
         return;
     }
     ui->statusBar->showMessage(tr("Removed from the image"), 5000);
+    imageEdited = true;
+    updateWindowTitle();
     scheduleVirtualRefresh();
 }
 
@@ -1709,6 +1742,33 @@ void UEFITool::exit()
     QCoreApplication::exit(0);
 }
 
+// Parse the built bytes again and check what the parser makes of them. The tree is the answer the builder was
+// asked for, so a parse failure, an invariant violation or an item count that differs means the edit broke it
+bool UEFITool::verifyBuiltImage(const UByteArray & image, QString & failure)
+{
+    TreeModel verifyModel;
+    FfsParser verifyParser(&verifyModel);
+    const USTATUS status = verifyParser.parse(image);
+    const std::vector<InvariantViolation> violations = ParserInvariants(&verifyModel).verify(image);
+
+    QStringList problems;
+    if (status != U_SUCCESS)
+        problems << tr("The parser reports %1").arg(errorCodeToUString(status));
+    for (size_t i = 0; i < violations.size() && i < 5; i++)
+        problems << tr("%1: %2").arg(violations[i].rule).arg(violations[i].text);
+    if (violations.size() > 5)
+        problems << tr("%1 more invariant violations are not listed").arg((int)violations.size() - 5);
+
+    // The builder keeps every item without a Remove action, and a fresh parse must find the same count
+    const int expected = countKeptItems(model, model->index(0, 0));
+    const int actual = countAllItems(&verifyModel, verifyModel.index(0, 0));
+    if (expected != actual)
+        problems << tr("The rebuilt image holds %1 items, but the edited tree keeps %2").arg(actual).arg(expected);
+
+    failure = problems.join(QStringLiteral("\n"));
+    return problems.isEmpty();
+}
+
 void UEFITool::saveImageFile()
 {
     if (!model || !ffsBuilder || !model->rowCount())
@@ -1723,6 +1783,18 @@ void UEFITool::saveImageFile()
                               result ? errorCodeToUString(result) : tr("The built image is empty"),
                               QMessageBox::Ok);
         return;
+    }
+
+    // A shop flashes what it saves, so the result is checked before it leaves the tool
+    QString verificationFailure;
+    bool verified = verifyBuiltImage(image, verificationFailure);
+    if (!verified) {
+        const QMessageBox::StandardButton answer = QMessageBox::warning(
+            this, tr("The rebuilt image failed verification"),
+            tr("The image may brick the machine when flashed:\n\n%1\n\nWrite it anyway?").arg(verificationFailure),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
     }
 
     const QFileInfo fileInfo(parsedImagePath);
@@ -1747,9 +1819,53 @@ void UEFITool::saveImageFile()
     outputFile.write(image);
     outputFile.close();
 
+    imageEdited = false;
+    updateWindowTitle();
     if (!ffsBuilder->getMessages().empty())
         showBuilderMessages();
-    ui->statusBar->showMessage(tr("Saved: %1").arg(QFileInfo(path).fileName()), 5000);
+    ui->statusBar->showMessage(verified ? tr("Saved and verified: %1").arg(QFileInfo(path).fileName())
+                                        : tr("Saved without verification: %1").arg(QFileInfo(path).fileName()),
+                               5000);
+}
+
+void UEFITool::updateWindowTitle()
+{
+    if (parsedImagePath.isEmpty())
+        return;
+    const QFileInfo fileInfo(parsedImagePath);
+    setWindowTitle(tr("%1 %2 - %3%4")
+                       .arg(tr(PROGRAM_NAME))
+                       .arg(version)
+                       .arg(fileInfo.fileName())
+                       .arg(imageEdited ? tr(" *") : QString()));
+}
+
+void UEFITool::closeEvent(QCloseEvent* event)
+{
+    if (!model || !imageEdited) {
+        event->accept();
+        return;
+    }
+
+    QMessageBox box(QMessageBox::Question, tr("Unsaved changes"),
+                    tr("The image has edits that are not saved. Save them before closing?"),
+                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
+    box.setDefaultButton(QMessageBox::Save);
+    const int answer = box.exec();
+    if (answer == QMessageBox::Save) {
+        saveImageFile();
+        // A cancelled save dialog leaves the edits in place, and the window open
+        if (imageEdited)
+            event->ignore();
+        else
+            event->accept();
+    }
+    else if (answer == QMessageBox::Discard) {
+        event->accept();
+    }
+    else {
+        event->ignore();
+    }
 }
 
 void UEFITool::onDockStateChange()
@@ -1971,6 +2087,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
 
     init();
     setWindowTitle(tr("%1 %2 - %3").arg(tr(PROGRAM_NAME)).arg(version).arg(fileInfo.fileName()));
+    imageEdited = false;
 
     // Parse the image
     parsing = true;
