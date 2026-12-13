@@ -298,6 +298,7 @@
     <addaction name="actionOpenImageFile"/>
     <addaction name="actionOpenImageFileInNewWindow"/>
     <addaction name="actionSaveImageFile"/>
+    <addaction name="actionVerifyImage"/>
     <addaction name="separator"/>
     <addaction name="actionGenerateReport"/>
     <addaction name="separator"/>
@@ -702,6 +703,17 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+S</string>
+   </property>
+  </action>
+  <action name="actionVerifyImage">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>&amp;Verify image</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+S</string>
    </property>
   </action>
   <action name="actionRebuild">

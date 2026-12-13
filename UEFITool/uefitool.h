@@ -94,6 +94,7 @@ private slots:
     void openImageFileInNewWindow();
     void openRecentImageFile();
     void saveImageFile();
+    void verifyImage();
 
     void clearRecentlyOpenedFilesList();
 

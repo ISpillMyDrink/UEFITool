@@ -526,6 +526,7 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionOpenImageFile, SIGNAL(triggered()), this, SLOT(openImageFile()));
     connect(ui->actionOpenImageFileInNewWindow, SIGNAL(triggered()), this, SLOT(openImageFileInNewWindow()));
     connect(ui->actionSaveImageFile, SIGNAL(triggered()), this, SLOT(saveImageFile()));
+    connect(ui->actionVerifyImage, SIGNAL(triggered()), this, SLOT(verifyImage()));
     connect(ui->actionSearch, SIGNAL(triggered()), this, SLOT(search()));
     connect(ui->actionHexView, SIGNAL(triggered()), this, SLOT(hexView()));
     connect(ui->actionBodyHexView, SIGNAL(triggered()), this, SLOT(bodyHexView()));
@@ -695,6 +696,7 @@ void UEFITool::init()
     ui->actionSearch->setEnabled(false);
     ui->actionBruteForce->setEnabled(false);
     ui->actionSaveImageFile->setEnabled(false);
+    ui->actionVerifyImage->setEnabled(false);
     ui->actionErase->setEnabled(false);
     ui->actionGoToBase->setEnabled(false);
     ui->actionGoToAddress->setEnabled(false);
@@ -2097,6 +2099,34 @@ void UEFITool::saveImageFile()
                                5000);
 }
 
+void UEFITool::verifyImage()
+{
+    if (!model || !ffsBuilder || !model->rowCount())
+        return;
+
+    ffsBuilder->clearMessages();
+    UByteArray image;
+    const USTATUS result = ffsBuilder->build(model->index(0, 0), image);
+    if (result || image.isEmpty()) {
+        showBuilderMessages();
+        QMessageBox::critical(this, tr("Verification failed"),
+                              result ? errorCodeToUString(result) : tr("The built image is empty"),
+                              QMessageBox::Ok);
+        return;
+    }
+
+    QString failure;
+    if (verifyBuiltImage(image, failure))
+        QMessageBox::information(this, tr("Verification passed"),
+                                 tr("The rebuilt image parses cleanly, its tree invariants hold and its item "
+                                    "count matches the edited tree."),
+                                 QMessageBox::Ok);
+    else
+        QMessageBox::warning(this, tr("Verification failed"),
+                             tr("The image may brick the machine when flashed:\n\n%1").arg(failure),
+                             QMessageBox::Ok);
+}
+
 void UEFITool::updateWindowTitle()
 {
     if (parsedImagePath.isEmpty())
@@ -2438,6 +2468,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
     // Enable search
     ui->actionSearch->setEnabled(true);
     ui->actionSaveImageFile->setEnabled(true);
+    ui->actionVerifyImage->setEnabled(true);
     scheduleVirtualRefresh();
     // The brute-force search runs once for an opened image
     ui->actionBruteForce->setEnabled(!ffsParser->getBruteForce());
