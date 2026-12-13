@@ -62,8 +62,8 @@ The engine is in `common/`. It builds with Qt types (`QByteArray`, `QString`) or
 - **Image reconstruction (`ffsbuilder.*`, `ffsops.*`):** the builder rebuilds images, capsules, regions, volumes,
   files and sections from the items in the tree. Items are still immutable: a replacement is parsed as a new
   item after the old one, the old item is marked `Remove` and the new one `Replace`, and the builder follows the
-  actions. Replacing a region, volume, file or section, copying one from another parsed image, and removing a
-  file or section are supported, together
+  actions. Replacing a region, volume, file or section, copying one from another parsed image, inserting a file
+  into a volume, and removing a file or section are supported, together
   with recompressing Tiano, EFI 1.1, LZMA, Zlib and GZip sections. Brotli compressed GUIDed sections can't be
   rebuilt. A volume whose files would move refuses to rebuild when a Volume Top File would move with them;
   FIT table addresses are not updated.
