@@ -8,6 +8,7 @@
 #include <QAction>
 #include <QMetaObject>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QTreeView>
 
 #include <cstring>
@@ -105,6 +106,7 @@ int main(int argc, char** argv)
                 tool.findChild<QWidget*>("virtualExtractButton") ? "no" : "yes");
     std::printf("virtual context menu: %s\n",
                 virtualView->contextMenuPolicy() == Qt::CustomContextMenu ? "yes" : "no");
+    std::printf("hex patch button: %s\n", tool.findChild<QPushButton*>("hexApplyButton") ? "yes" : "no");
     const QAbstractItemModel* model = virtualView->model();
     const int initialRoots = model->rowCount();
     std::printf("virtual roots: %d\n", initialRoots);

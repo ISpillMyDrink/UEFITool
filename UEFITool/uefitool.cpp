@@ -1495,14 +1495,42 @@ void UEFITool::search()
     }
 }
 
+void UEFITool::applyHexPatch(const QModelIndex & index, const UINT8 mode)
+{
+    UByteArray patched = hexViewDialog->patchedData();
+    if (patched.isEmpty())
+        return;
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->replace(index, patched, mode);
+    if (result) {
+        QMessageBox::critical(this, tr("Applying the patch failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    const QModelIndex replaced = ffsOps->getLastReplacement();
+    if (replaced.isValid()) {
+        ui->structureTreeView->setCurrentIndex(replaced);
+        ui->structureTreeView->scrollTo(replaced, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(tr("Patched, the image is ready to be saved"), 5000);
+    imageEdited = true;
+    updateWindowTitle();
+    scheduleVirtualRefresh();
+}
+
 void UEFITool::hexView()
 {
     QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
     if (!index.isValid())
         return;
 
-    hexViewDialog->setItem(index, HexViewDialog::HexViewType::fullHexView);
-    hexViewDialog->exec();
+    const UINT8 type = model->type(index);
+    const bool canPatch =
+        type == Types::Volume || type == Types::File || type == Types::Section || type == Types::Region;
+    hexViewDialog->setItem(index, HexViewDialog::HexViewType::fullHexView, canPatch);
+    if (hexViewDialog->exec() == QDialog::Accepted && hexViewDialog->patchApplied())
+        applyHexPatch(index, hexViewDialog->patchMode());
 }
 
 void UEFITool::bodyHexView()
@@ -1511,8 +1539,11 @@ void UEFITool::bodyHexView()
     if (!index.isValid())
         return;
 
-    hexViewDialog->setItem(index, HexViewDialog::HexViewType::bodyHexView);
-    hexViewDialog->exec();
+    const UINT8 type = model->type(index);
+    const bool canPatch = type == Types::Volume || type == Types::File || type == Types::Section;
+    hexViewDialog->setItem(index, HexViewDialog::HexViewType::bodyHexView, canPatch);
+    if (hexViewDialog->exec() == QDialog::Accepted && hexViewDialog->patchApplied())
+        applyHexPatch(index, hexViewDialog->patchMode());
 }
 
 void UEFITool::uncompressedHexView()

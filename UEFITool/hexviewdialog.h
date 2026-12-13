@@ -19,6 +19,8 @@
 #include "../common/treemodel.h"
 #include "ui_hexviewdialog.h"
 
+class QPushButton;
+
 class HexViewDialog : public QDialog {
     Q_OBJECT
 
@@ -29,11 +31,18 @@ public:
     ~HexViewDialog();
     Ui::HexViewDialog* ui;
 
-    void setItem(const UModelIndex & index, HexViewType dataType);
+    // allowPatch makes the bytes editable and enables Apply, which the caller sends through FfsOperations
+    void setItem(const UModelIndex & index, HexViewType dataType, const bool allowPatch = false);
     void setFont(const QFont & font);
+    UByteArray patchedData() const;
+    UINT8 patchMode() const;
+    bool patchApplied() const;
 
 private:
     QHexView* hexView;
+    QPushButton* applyButton;
+    HexViewType currentType;
+    bool patchEnabled;
 };
 
 #endif // HEXVIEWDIALOG_H

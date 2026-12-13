@@ -272,6 +272,7 @@ private slots:
     void virtualContextMenu(const QPoint & position);
     void toggleVirtualOnlyChanges(bool enabled);
     bool verifyBuiltImage(const UByteArray & image, QString & failure);
+    void applyHexPatch(const QModelIndex & index, const UINT8 mode);
     void showBuilderMessages();
 
     void recursivelyUpdateItemExpandedState(QModelIndex root, bool state);
