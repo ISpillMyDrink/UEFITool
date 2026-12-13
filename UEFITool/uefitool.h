@@ -238,7 +238,9 @@ private:
     std::vector<VirtualSource> virtualSources;
 
     static bool parseProgress(void* context, const UINT8 phase, const UINT64 done, const UINT64 total);
-    void parseImage(const QByteArray & buffer, const QString & path);
+    void parseImage(const QByteArray & buffer, const QString & path,
+                    const UINT8 forcedType = FfsParser::ForcedParseAuto);
+    void parseImageAs(const UINT8 forcedType);
 
     bool eventFilter(QObject* obj, QEvent* event);
     void dragEnterEvent(QDragEnterEvent* event);

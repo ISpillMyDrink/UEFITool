@@ -157,6 +157,16 @@ bool FfsParser::onlyFreeSpaceIsCutOff(const UByteArray & volume)
 // Firmware image parsing functions
 USTATUS FfsParser::parse(const UByteArray & buffer)
 {
+    return parseInternal(buffer, ForcedParseAuto);
+}
+
+USTATUS FfsParser::parseAs(const UByteArray & buffer, const UINT8 forcedType)
+{
+    return parseInternal(buffer, forcedType == ForcedParseAuto ? ForcedParseAuto : forcedType);
+}
+
+USTATUS FfsParser::parseInternal(const UByteArray & buffer, const UINT8 forcedType)
+{
     UModelIndex root;
 
     // Reset global parser state
@@ -187,7 +197,8 @@ USTATUS FfsParser::parse(const UByteArray & buffer)
     bruteForceStopped = false;
 
     // Parse input buffer
-    USTATUS result = performFirstPass(buffer, root);
+    USTATUS result = forcedType == ForcedParseAuto ? performFirstPass(buffer, root)
+                                                   : performForcedFirstPass(buffer, forcedType, root);
     if (result == U_SUCCESS) {
         if (lastVtf.isValid()) {
             progressPhase = ParsePhaseSecondPass;
@@ -273,6 +284,31 @@ void FfsParser::verifyParserInvariants(const UByteArray & buffer)
                  "together with this image at https://github.com/LongSoft/UEFITool/issues",
                  __FUNCTION__, (unsigned)violations.size()),
         model->index(0, 0));
+}
+
+// Parsing the whole buffer as one structure the user chose, for a file that automatic detection reads as
+// something else. The parser's own checks still decide whether the bytes are that structure
+USTATUS FfsParser::performForcedFirstPass(const UByteArray & buffer, const UINT8 forcedType, UModelIndex & index)
+{
+    switch (forcedType) {
+        case ForcedParseIntelImage: return parseIntelImage(buffer, 0, UModelIndex(), index);
+        case ForcedParseAmdImage:   return parseAMDImage(buffer, 0, UModelIndex(), index);
+        case ForcedParseUefiImage:  return parseGenericImage(buffer, 0, UModelIndex(), index);
+        case ForcedParseGbeRegion:  return parseGbeRegion(buffer, 0, UModelIndex(), index);
+        case ForcedParseMeRegion:   return parseMeRegion(buffer, 0, UModelIndex(), index);
+        case ForcedParseBiosRegion: return parseBiosRegion(buffer, 0, UModelIndex(), index);
+        case ForcedParseEcRegion:   return parseGenericRegion(Subtypes::EcRegion, buffer, 0, UModelIndex(), index);
+        case ForcedParseMicrocodeRegion: {
+            USTATUS result = parseGenericRegion(Subtypes::MicrocodeRegion, buffer, 0, UModelIndex(), index);
+            if (result == U_SUCCESS && index.isValid()) {
+                result = parseRawArea(index);
+                if (result == U_STORES_NOT_FOUND || result == U_VOLUMES_NOT_FOUND || result == U_INVALID_VOLUME)
+                    result = U_SUCCESS;
+            }
+            return result;
+        }
+        default: return U_INVALID_PARAMETER;
+    }
 }
 
 USTATUS FfsParser::performFirstPass(const UByteArray & buffer, UModelIndex & index)

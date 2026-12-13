@@ -2205,7 +2205,23 @@ void UEFITool::openImageFile(QString path)
 
 // The bytes and path of the image parsed last are kept, also when its parse fails, so a brute-force search runs
 // on the same bytes, whatever the file holds by then
-void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
+void UEFITool::parseImageAs(const UINT8 forcedType)
+{
+    if (!ffsParser || parsedImage.isEmpty() || parsedImagePath.isEmpty())
+        return;
+    if (imageEdited) {
+        const QMessageBox::StandardButton answer =
+            QMessageBox::warning(this, tr("Parse the image again"),
+                                 tr("Parsing the image as another type discards the edits that are not saved. "
+                                    "Go on?"),
+                                 QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Discard)
+            return;
+    }
+    parseImage(parsedImage, parsedImagePath, forcedType);
+}
+
+void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const UINT8 forcedType)
 {
     const QFileInfo fileInfo = QFileInfo(path);
     parsedImage = buffer;
@@ -2215,22 +2231,30 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
     setWindowTitle(tr("%1 %2 - %3").arg(tr(PROGRAM_NAME)).arg(version).arg(fileInfo.fileName()));
     imageEdited = false;
 
-    // Parse the image
+    // Parse the image, as the automatic detection decides or as the user forced it
     parsing = true;
     progressTimer.start();
-    USTATUS result = ffsParser->parse(buffer);
+    USTATUS result = forcedType == FfsParser::ForcedParseAuto ? ffsParser->parse(buffer)
+                                                              : ffsParser->parseAs(buffer, forcedType);
     parsing = false;
     ui->statusBar->clearMessage();
     showParserMessages();
     showBruteForceFinds();
-    if (result) {
+    if (result && (forcedType == FfsParser::ForcedParseAuto || model->rowCount(QModelIndex()) == 0)) {
         // The tree shows what the parse got to, and the search can find more in an image the parse fails on
         const bool anyItem = model->rowCount(QModelIndex()) > 0;
         enableDock(ui->structureTreeDock, anyItem);
         ui->actionBruteForce->setEnabled(!ffsParser->getBruteForce() && anyItem);
         QMessageBox::critical(this, tr("Image parsing failed"), errorCodeToUString(result), QMessageBox::Ok);
+        // A forced parse that found nothing puts the automatic one back, so the tree is never lost
+        if (forcedType != FfsParser::ForcedParseAuto)
+            parseImage(buffer, path);
         scheduleVirtualRefresh();
         return;
+    }
+    else if (result) {
+        // The chosen parser found items but reported a problem, which its messages explain
+        ui->statusBar->showMessage(tr("Parsed with errors: %1").arg(fileInfo.fileName()));
     }
     else {
         ui->statusBar->showMessage(tr("Opened: %1").arg(fileInfo.fileName()));
@@ -2689,6 +2713,34 @@ void UEFITool::contextMenuEvent(QContextMenuEvent* event)
 
     if (menu) {
         QList<QAction*> actions = menu->actions();
+
+        // A root item is the whole opened file, so it can be tried as each structure the automatic detection
+        // could have mistaken it for. The chosen parser still has to accept the bytes
+        QMenu parseAsMenu(tr("Parse image as"), this);
+        QAction* rootSeparator = nullptr;
+        UINT8 pendingForcedParse = FfsParser::ForcedParseAuto;
+        if (!index.parent().isValid()) {
+            const std::pair<const char*, UINT8> forcedEntries[] = {
+                { "Intel image", FfsParser::ForcedParseIntelImage },
+                { "AMD image", FfsParser::ForcedParseAmdImage },
+                { "UEFI image (FFS)", FfsParser::ForcedParseUefiImage },
+                { "GbE region", FfsParser::ForcedParseGbeRegion },
+                { "ME region", FfsParser::ForcedParseMeRegion },
+                { "BIOS region", FfsParser::ForcedParseBiosRegion },
+                { "EC region", FfsParser::ForcedParseEcRegion },
+                { "Microcode region", FfsParser::ForcedParseMicrocodeRegion },
+            };
+            for (size_t i = 0; i < sizeof(forcedEntries) / sizeof(forcedEntries[0]); i++) {
+                QAction* action = parseAsMenu.addAction(tr(forcedEntries[i].first));
+                const UINT8 forcedType = forcedEntries[i].second;
+                connect(action, &QAction::triggered, this,
+                        [&pendingForcedParse, forcedType] { pendingForcedParse = forcedType; });
+            }
+            rootSeparator = new QAction(nullptr);
+            rootSeparator->setSeparator(true);
+            actions << rootSeparator << parseAsMenu.menuAction();
+        }
+
         QAction* separator = new QAction(nullptr);
         separator->setSeparator(true);
         QMenu::exec(actions
@@ -2698,6 +2750,11 @@ void UEFITool::contextMenuEvent(QContextMenuEvent* event)
                         << repairGuideItemAction,
                     gp);
         delete separator;
+        delete rootSeparator;
+
+        // The submenu actions only record the choice; the parse runs after the menu is gone
+        if (pendingForcedParse != FfsParser::ForcedParseAuto)
+            parseImageAs(pendingForcedParse);
     }
 }
 

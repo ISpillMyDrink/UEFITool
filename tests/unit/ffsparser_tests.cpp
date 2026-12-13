@@ -668,6 +668,23 @@ TEST_CASE("A GbE region reports its NVM banks and controller")
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
+TEST_CASE("A buffer can be parsed as a structure the automatic detection misses")
+{
+    const std::string gbe = gbeBank(0x55) + gbeBank(0x55);
+    const UByteArray bytes = toBytes(gbe);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parseAs(bytes, FfsParser::ForcedParseGbeRegion) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.type(root) == Types::Region);
+    CHECK(model.subtype(root) == Subtypes::GbeRegion);
+    CHECK(model.offset(root) == 0);
+    CHECK(model.fullSize(root) == (UINT32)gbe.size());
+    CHECK(ParserInvariants(&model).verify(bytes).empty());
+}
+
 TEST_CASE("A region without a parser of its own can be replaced")
 {
     const UByteArray image = toBytes(intelImageWithEcRegion());
