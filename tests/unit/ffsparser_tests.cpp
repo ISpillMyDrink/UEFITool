@@ -414,8 +414,8 @@ static std::string iflashImage(const std::string & tag, const std::string & data
     return header + data + std::string(padding, '\0');
 }
 
-static std::string biosGuardBlock(const UINT32 scriptSize, const UINT32 dataSize, const bool signedBlock,
-                                  const UINT32 modulusSize)
+static std::string biosGuardBlockData(const UINT32 scriptSize, const std::string & data, const bool signedBlock,
+                                      const UINT32 modulusSize)
 {
     std::string header(INTEL_BIOS_GUARD_HEADER_SIZE, '\0');
     put(header, 0x00, 1, 2);
@@ -425,7 +425,7 @@ static std::string biosGuardBlock(const UINT32 scriptSize, const UINT32 dataSize
     put(header, 0x18, 1, 2);
     put(header, 0x1A, 0, 2);
     put(header, 0x1C, scriptSize, 4);
-    put(header, 0x20, dataSize, 4);
+    put(header, 0x20, data.size(), 4);
     std::string script(scriptSize, '\0');
     script[0] = 1;
     script[scriptSize - 8] = (char)0xFF;
@@ -436,7 +436,13 @@ static std::string biosGuardBlock(const UINT32 scriptSize, const UINT32 dataSize
         put(signatureHeader, 4, modulusSize == 384 ? 6 : 1, 4);
         signature = signatureHeader + std::string(modulusSize + 4 + modulusSize, 'S');
     }
-    return header + script + std::string(dataSize, 'D') + signature;
+    return header + script + data + signature;
+}
+
+static std::string biosGuardBlock(const UINT32 scriptSize, const UINT32 dataSize, const bool signedBlock,
+                                  const UINT32 modulusSize)
+{
+    return biosGuardBlockData(scriptSize, std::string(dataSize, 'D'), signedBlock, modulusSize);
 }
 
 static std::string pfatFile(const std::string & entries, const std::vector<std::string> & blocks)
@@ -578,6 +584,32 @@ TEST_CASE("An AMI BIOS Guard PFAT update holds its blocks, script, data and sign
     const UModelIndex signature = findItem(model, Types::PfatBlock, Subtypes::PfatSignature);
     REQUIRE(signature.isValid());
     CHECK(str(model.info(signature)).find("2048") != std::string::npos);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A PFAT update assembles its primary files into the full SPI image")
+{
+    std::string descriptor(0x80000, '\0');
+    descriptor.replace(0x10, 4, "\x5A\xA5\xF0\x0F", 4);
+    const std::string bios(0x80000, 'B');
+    const std::string backup(0x80000, 'X');
+    const std::string expected = descriptor + bios;
+    const UByteArray image =
+        toBytes(pfatFile("0 0 1;DESC\n0 0 1;BIOS\n8 0 1;BACKUP\n",
+                         std::vector<std::string>({ biosGuardBlockData(8, descriptor, false, 0),
+                                                    biosGuardBlockData(8, bios, false, 0),
+                                                    biosGuardBlockData(8, backup, false, 0) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    parser.setVirtualViews(true);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex full = findItem(model, Types::Image, Subtypes::VirtualImage);
+    REQUIRE(full.isValid());
+    CHECK(model.name(full) == "Full SPI image");
+    CHECK(model.compressed(full));
+    CHECK(model.hasEmptyBody(full));
+    CHECK(model.uncompressedData(full) == UByteArray(expected.data(), (int)expected.size()));
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 

@@ -37,12 +37,24 @@ The image keeps its size, as flash images must. Replacing with larger data is po
 
 Removing a file or changing its size moves the files after it. The builder refuses that when a Volume Top File would move, as its fixed address would change, but addresses in the FIT table are not updated, so a same-size replacement is the safe repair edit.
 
+## Physical and Virtual views
+
+The Structure dock has two trees. **Physical** is the opened image exactly as it is on flash: no synthetic nodes,
+and all editing happens there. **Virtual** is the rebuilt image after pending edits, plus derived flashable views
+such as the full SPI image assembled from a PFAT. It is read-only and has one root per parsed image; use
+**Extract image...** in the Virtual tree's context menu to save one.
+
+Derived roots are badged `[derived]`, rebuilt items whose bytes changed are badged `[changed]`, and **Only changes**
+hides the unchanged parts while keeping their parents. Selecting a derived root highlights its physical source
+and shows the transformation details in the Information dock. Command-line tools keep the physical view; Virtual
+is a GUI feature.
+
 ## Update files and capsules
 
 Besides UEFI capsules, Aptio capsules and Toshiba capsules, the parser recognizes the update containers flash tools write:
 * **Insyde iFlash** (`$_IFLASH`) images, including files that hold several images, such as the BIOS and ME images.
 * **Insyde iFdPacker SFX** executables, with their 7-Zip archive unpacked in memory, obfuscation removed, every file listed, and the inner iFlash image parsed. Encrypted SFX archives are detected but not unpacked; 7-Zip with the Insyde password is needed for those.
-* **AMI BIOS Guard PFAT** (`_AMIPFAT`) updates, with their blocks, BIOS Guard scripts, data and signatures.
+* **AMI BIOS Guard PFAT** (`_AMIPFAT`) updates, with their blocks, BIOS Guard scripts, data and signatures, and the full SPI image assembled from the primary files in flash order.
 * **AMI UCP** (`@UAF`/`@HPU`) utility update files, with their modules, compressed modules decompressed into the tree, and nested UCP, PFAT and Insyde updates parsed in place.
 * **Phoenix TDK packer** (`$PACK`) executables, with their files, LZMA-compressed firmware decompressed into the tree, and `.cap` firmware parsed as capsules.
 * **Dell PFS** updates, with their zlib sections decompressed, PFS volumes, entries, file names, versions and metadata parsed, and nested PFS volumes and firmware images parsed in place.
@@ -90,7 +102,7 @@ You can either use [pre-built binaries](https://github.com/LongSoft/UEFITool/rel
 ## Known issues
 
 * Image editing rebuilds the image from the tree, so a replacement must fit the free space of its volume, and sections compressed with Zlib, Gzip or Brotli can't be rebuilt. The old engine (`old_engine` branch) and the tools based on it (`UEFIReplace`, `UEFIPatch`) remain an alternative for their patch format and command-line interface.
-* Some vendor-specific firmware update files can be opened incorrectly or can't be opened at all. This includes encrypted HP update files, Dell HDR containers, Dell EXE files that are not PFS or PKG, some InsydeFlash FD files and so on. Enabling support for such files will require massive amount of reverse-engineering which is almost pointless because the updated image can be obtained from BIOS chip where it's already decrypted and unpacked.
+* Some vendor-specific firmware update files can be opened incorrectly or can't be opened at all. This includes encrypted HP update files, Dell HDR containers, Dell EXE files that are not PFS or PKG, NSIS installers that carry a PFAT (extract the PFAT with 7-Zip first), some InsydeFlash FD files and so on. Enabling support for such files will require massive amount of reverse-engineering which is almost pointless because the updated image can be obtained from BIOS chip where it's already decrypted and unpacked.
 * Intel Firmware Interface Table (FIT) editing is not supported right now. FIT contains pointers to various image components that must be loaded before executing the first CPU instruction from the BIOS chip. Those components include CPU microcode updates, binaries and settings used by BIOS Guard and Boot Guard technologies and some other stuff. More information on FIT can be obtained [here](https://edc.intel.com/content/www/us/en/design/products-and-solutions/software-and-services/firmware-and-bios/firmware-interface-table/firmware-interface-table/).
 * Windows builds of `UEFIExtract` and `UEFIFind` might encounter an issue with folder paths being longer than 260 bytes (`MAX_PATH`) on some input files (see [issue #363](https://github.com/LongSoft/UEFITool/issues/363)). This is a [known Windows limitation](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry), that can be fixed by enabling long paths support via Windows Registry and adding a manifest to the executable file that requires such support. `UEFIExtract` has the required manifest additions since version `A67`, and the required registry file is provided by Microsoft on the page linked above, but this workaround is only available starting with Windows 10 version 1607.   
 

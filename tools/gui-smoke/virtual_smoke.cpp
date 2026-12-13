@@ -1,0 +1,169 @@
+// Opens an image in the GUI and prints the Virtual view's top-level rows. Used by run.sh to check that a PFAT
+// shows the assembled flashable image as a derived root and that the Physical view keeps only its blocks.
+
+#include <QAbstractItemModel>
+#include <QApplication>
+#include <QCheckBox>
+#include <QSortFilterProxyModel>
+#include <QAction>
+#include <QMetaObject>
+#include <QPlainTextEdit>
+#include <QTreeView>
+
+#include <cstring>
+
+#include <cstdio>
+
+#include "ffsops.h"
+#include "treemodel.h"
+#include "uefitool.h"
+
+static void countStates(const TreeModel & model, const QModelIndex & index, int & changed, int & derived)
+{
+    if (index.isValid()) {
+        if (model.viewState(index) == ViewStateChanged)
+            changed++;
+        else if (model.viewState(index) == ViewStateDerived)
+            derived++;
+    }
+    for (int i = 0; i < model.rowCount(index); i++)
+        countStates(model, model.index(i, 0, index), changed, derived);
+}
+
+static void printChanged(const TreeModel & model, const QModelIndex & index, int & shown)
+{
+    if (index.isValid() && model.viewState(index) == ViewStateChanged && shown < 20) {
+        std::printf("    changed: %s | %s | %s | base=%08X size=%u compressed=%d\n",
+                    qPrintable(model.name(index)), qPrintable(model.text(index)),
+                    qPrintable(model.data(index.sibling(index.row(), 2), Qt::DisplayRole).toString()),
+                    model.base(index), model.fullSize(index), (int)model.compressed(index));
+        shown++;
+    }
+    for (int i = 0; i < model.rowCount(index); i++)
+        printChanged(model, model.index(i, 0, index), shown);
+}
+
+static int countRows(const QAbstractItemModel & model, const QModelIndex & parent)
+{
+    int count = 0;
+    for (int i = 0; i < model.rowCount(parent); i++) {
+        count++;
+        count += countRows(model, model.index(i, 0, parent));
+    }
+    return count;
+}
+
+static UModelIndex findFile(const TreeModel & model, const UModelIndex & parent)
+{
+    if (parent.isValid() && model.type(parent) == Types::File && model.bodySize(parent) > 16)
+        return parent;
+    for (int i = 0; i < model.rowCount(parent); i++) {
+        const UModelIndex found = findFile(model, model.index(i, 0, parent));
+        if (found.isValid())
+            return found;
+    }
+    return UModelIndex();
+}
+
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    if (argc < 2)
+        return 2;
+
+    UEFITool tool;
+    tool.openImageFile(QString::fromLocal8Bit(argv[1]));
+    const bool invoked = QMetaObject::invokeMethod(&tool, "refreshVirtualView", Qt::DirectConnection);
+    std::printf("refresh invoked: %s\n", invoked ? "yes" : "no");
+
+    QTreeView* physical = tool.findChild<QTreeView*>("structureTreeView");
+    QTreeView* virtualView = tool.findChild<QTreeView*>("virtualTreeView");
+    if (!physical || !virtualView || !virtualView->model())
+        return 3;
+
+    std::printf("physical roots: %d\n", physical->model()->rowCount());
+    std::printf("extract button removed: %s\n",
+                tool.findChild<QWidget*>("virtualExtractButton") ? "no" : "yes");
+    std::printf("virtual context menu: %s\n",
+                virtualView->contextMenuPolicy() == Qt::CustomContextMenu ? "yes" : "no");
+    const QAbstractItemModel* model = virtualView->model();
+    const int initialRoots = model->rowCount();
+    std::printf("virtual roots: %d\n", initialRoots);
+    for (int row = 0; row < model->rowCount(); row++) {
+        const QModelIndex index = model->index(row, 0);
+        std::printf("  %s | %s | %s | %s | %s\n",
+                    qPrintable(model->data(index, Qt::DisplayRole).toString()),
+                    qPrintable(model->data(index.sibling(row, 2), Qt::DisplayRole).toString()),
+                    qPrintable(model->data(index.sibling(row, 3), Qt::DisplayRole).toString()),
+                    qPrintable(model->data(index.sibling(row, 4), Qt::DisplayRole).toString()),
+                    qPrintable(model->data(index, Qt::UserRole).toString().left(80)));
+    }
+    const QSortFilterProxyModel* proxy = qobject_cast<const QSortFilterProxyModel*>(model);
+    if (proxy) {
+        const TreeModel* source = static_cast<const TreeModel*>(proxy->sourceModel());
+        const QModelIndex sourceRoot = proxy->mapToSource(model->index(0, 0));
+        std::printf("root state: %u\n", (unsigned)source->viewState(sourceRoot));
+    }
+    if (model->rowCount() > 0) {
+        virtualView->setCurrentIndex(model->index(0, 0));
+        QCoreApplication::processEvents();
+        QAction* replace = tool.findChild<QAction*>("actionReplace");
+        QAction* save = tool.findChild<QAction*>("actionSaveImageFile");
+        QPlainTextEdit* info = tool.findChild<QPlainTextEdit*>("infoEdit");
+        std::printf("virtual selection disables Replace: %s, keeps Save: %s\n",
+                    replace && !replace->isEnabled() ? "yes" : "no",
+                    save && save->isEnabled() ? "yes" : "no");
+        std::printf("info mentions read-only: %s, source blocks: %s\n",
+                    info && info->toPlainText().contains("Read-only") ? "yes" : "no",
+                    info && info->toPlainText().contains("Source blocks:") ? "yes" : "no");
+
+        physical->setCurrentIndex(physical->model()->index(0, 0));
+        QCoreApplication::processEvents();
+        QAction* rebuild = tool.findChild<QAction*>("actionRebuild");
+        std::printf("physical selection re-enables Rebuild: %s\n",
+                    rebuild && rebuild->isEnabled() ? "yes" : "no");
+    }
+    QCheckBox* onlyChanges = tool.findChild<QCheckBox*>("virtualOnlyChanges");
+    if (onlyChanges) {
+        onlyChanges->setChecked(true);
+        std::printf("virtual roots with only-changes: %d\n", model->rowCount());
+    }
+    if (argc > 2 && strcmp(argv[2], "--edit") == 0) {
+        TreeModel* source = static_cast<TreeModel*>(physical->model());
+        const UModelIndex file = findFile(*source, QModelIndex());
+        if (!file.isValid())
+            return 5;
+        UByteArray replacement = source->body(file);
+        replacement[0] = (char)(replacement[0] ^ 0xFF);
+        FfsOperations operations(source);
+        if (operations.replace(file, replacement, REPLACE_MODE_BODY) != U_SUCCESS)
+            return 6;
+        QMetaObject::invokeMethod(&tool, "refreshVirtualView", Qt::DirectConnection);
+        std::printf("edited image virtual roots: %d\n", model->rowCount());
+        if (model->rowCount() > 0) {
+            const QModelIndex root = model->index(0, 0);
+            std::printf("  edited root: %s | %s | %s\n",
+                        qPrintable(model->data(root, Qt::DisplayRole).toString()),
+                        qPrintable(model->data(root.sibling(0, 4), Qt::DisplayRole).toString()),
+                        qPrintable(model->data(root, Qt::UserRole).toString().left(40)));
+        }
+        const QSortFilterProxyModel* editProxy = qobject_cast<const QSortFilterProxyModel*>(model);
+        if (editProxy) {
+            const TreeModel* edited = static_cast<const TreeModel*>(editProxy->sourceModel());
+            int changed = 0, derived = 0;
+            for (int i = 0; i < edited->rowCount(); i++)
+                countStates(*edited, edited->index(i, 0), changed, derived);
+            std::printf("edited states: changed=%d derived=%d total=%d\n", changed, derived,
+                        countRows(*edited, QModelIndex()));
+            int shown = 0;
+            for (int i = 0; i < edited->rowCount(); i++)
+                printChanged(*edited, edited->index(i, 0), shown);
+        }
+        if (onlyChanges) {
+            onlyChanges->setChecked(true);
+            std::printf("edited roots with only-changes: %d, visible items: %d\n", model->rowCount(),
+                        countRows(*model, QModelIndex()));
+        }
+    }
+    return initialRoots > 0 ? 0 : 1;
+}

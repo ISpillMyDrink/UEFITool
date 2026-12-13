@@ -20,6 +20,13 @@ WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
 #include "ubytearray.h"
 #include "ustring.h"
 
+// How an item of a virtual model relates to the physical image. Physical items have no badge
+enum TreeItemViewState {
+    ViewStatePhysical = 0,
+    ViewStateDerived,
+    ViewStateChanged,
+};
+
 class TreeItem {
 public:
     TreeItem(const UINT32 offset, const UINT8 type, const UINT8 subtype, const UString & name,
@@ -110,6 +117,9 @@ public:
     UINT8 marking() const { return itemMarking; }
     void setMarking(const UINT8 marking) { itemMarking = marking; }
 
+    UINT8 viewState() const { return itemViewState; }
+    void setViewState(const UINT8 state) { itemViewState = state; }
+
 private:
     std::vector<TreeItem*> childItems;
     UINT32 itemOffset;
@@ -117,6 +127,7 @@ private:
     UINT8 itemType;
     UINT8 itemSubtype;
     UINT8 itemMarking;
+    UINT8 itemViewState;
     UString itemName;
     UString itemText;
     UString itemInfo;

@@ -111,6 +111,8 @@ enum ImageSubtypes {
     IntelImage = 90,
     UefiImage,
     AmdImage,
+    // A flashable image assembled from a container, with no bytes of its own in the image
+    VirtualImage,
 };
 
 enum CapsuleSubtypes {

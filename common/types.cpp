@@ -123,6 +123,8 @@ UString itemSubtypeToUString(const UINT8 type, const UINT8 subtype)
                 return UString("UEFI");
             else if (subtype == Subtypes::AmdImage)
                 return UString("AMD");
+            else if (subtype == Subtypes::VirtualImage)
+                return UString("Virtual");
             break;
         case Types::Padding:
             if (subtype == Subtypes::ZeroPadding)

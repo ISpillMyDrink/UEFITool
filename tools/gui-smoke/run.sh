@@ -13,7 +13,14 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(CDPATH= cd -- "$HERE/../.." && pwd)
 BUILD="${UEFITOOL_GUI_BUILD:-$REPO/.local/builds/gui-qt5}"
 OUT="$BUILD/gui-smoke"
+STAMP="$OUT/.built"
 CXX="${CXX:-c++}"
+LTO_JOBS="${LTO_JOBS:-$(nproc)}"
+FORCE_REBUILD=0
+if [ "${1:-}" = "--rebuild" ]; then
+    FORCE_REBUILD=1
+    shift
+fi
 
 if [ ! -f "$BUILD/Makefile" ]; then
     echo "no gui-qt5 build at $BUILD; run:" >&2
@@ -38,21 +45,44 @@ fi
 COMMON_FLAGS=(-std=gnu++11 -flto -fPIC "${QT_CFLAGS[@]}"
               -I"$REPO/UEFITool" -I"$REPO/UEFITool/QHexView/include" -I"$REPO/common" -I"$BUILD")
 
-"$CXX" "${COMMON_FLAGS[@]}" -c "$HERE/gui_smoke.cpp" -o "$OUT/gui_smoke.o"
-"$CXX" "${COMMON_FLAGS[@]}" -c "$HERE/map_smoke.cpp" -o "$OUT/map_smoke.o"
+NEEDS_BUILD=$FORCE_REBUILD
+if [ "$NEEDS_BUILD" -eq 0 ]; then
+    if [ ! -f "$STAMP" ] || [ ! -x "$OUT/gui_smoke" ] || [ ! -x "$OUT/map_smoke" ] \
+        || [ ! -x "$OUT/virtual_smoke" ]; then
+        NEEDS_BUILD=1
+    else
+        for source in "$HERE"/*.cpp "$BUILD"/Makefile; do
+            if [ "$source" -nt "$STAMP" ]; then NEEDS_BUILD=1; break; fi
+        done
+        if [ "$NEEDS_BUILD" -eq 0 ]; then
+            for object in "$BUILD"/*.o; do
+                if [ "$object" -nt "$STAMP" ]; then NEEDS_BUILD=1; break; fi
+            done
+        fi
+    fi
+fi
 
-OBJECTS=()
-for object in "$BUILD"/*.o; do
-    case "$object" in
-        */uefitool_main.o|*/gui_smoke.o|*/map_smoke.o) continue ;;
-    esac
-    OBJECTS+=("$object")
-done
+if [ "$NEEDS_BUILD" -eq 1 ]; then
+    "$CXX" "${COMMON_FLAGS[@]}" -c "$HERE/gui_smoke.cpp" -o "$OUT/gui_smoke.o"
+    "$CXX" "${COMMON_FLAGS[@]}" -c "$HERE/map_smoke.cpp" -o "$OUT/map_smoke.o"
+    "$CXX" "${COMMON_FLAGS[@]}" -c "$HERE/virtual_smoke.cpp" -o "$OUT/virtual_smoke.o"
 
-"$CXX" -flto -o "$OUT/gui_smoke" "$OUT/gui_smoke.o" "${OBJECTS[@]}" "${QT_LIBS[@]}" -lGL -lpthread
-"$CXX" -flto -o "$OUT/map_smoke" "$OUT/map_smoke.o" "${OBJECTS[@]}" "${QT_LIBS[@]}" -lGL -lpthread
+    OBJECTS=()
+    for object in "$BUILD"/*.o; do
+        case "$object" in
+            */uefitool_main.o|*/gui_smoke.o|*/map_smoke.o|*/virtual_smoke.o) continue ;;
+        esac
+        OBJECTS+=("$object")
+    done
+
+    "$CXX" -flto=${LTO_JOBS} -o "$OUT/gui_smoke" "$OUT/gui_smoke.o" "${OBJECTS[@]}" "${QT_LIBS[@]}" -lGL -lpthread
+    "$CXX" -flto=${LTO_JOBS} -o "$OUT/map_smoke" "$OUT/map_smoke.o" "${OBJECTS[@]}" "${QT_LIBS[@]}" -lGL -lpthread
+    "$CXX" -flto=${LTO_JOBS} -o "$OUT/virtual_smoke" "$OUT/virtual_smoke.o" "${OBJECTS[@]}" "${QT_LIBS[@]}" -lGL -lpthread
+    touch "$STAMP"
+fi
 
 QT_QPA_PLATFORM=offscreen "$OUT/gui_smoke"
 if [ "$#" -ge 1 ]; then
     QT_QPA_PLATFORM=offscreen "$OUT/map_smoke" "$1"
+    QT_QPA_PLATFORM=offscreen "$OUT/virtual_smoke" "$1" "${@:2}"
 fi

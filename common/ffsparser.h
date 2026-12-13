@@ -145,6 +145,11 @@ public:
     void setBruteForce(const bool enabled) { bruteForce = enabled; }
     bool getBruteForce() const { return bruteForce; }
 
+    // Virtual views are flashable images assembled from a physical container, such as a PFAT full SPI image.
+    // They are off by default, because they have no bytes in the image; the GUI builds them in its Virtual view
+    void setVirtualViews(const bool enabled) { virtualViews = enabled; }
+    bool getVirtualViews() const { return virtualViews; }
+
     // The items the brute-force search found, in the order it found them. Items inside a find are not listed
     // apart, as they open from it
     std::vector<UModelIndex> getBruteForceFinds() const { return bruteForceFinds; }
@@ -220,6 +225,7 @@ private:
 
     // Brute-force mode, and the search state parse() resets
     bool bruteForce;
+    bool virtualViews;
     UINT32 bruteForceFound;
     std::vector<UModelIndex> bruteForceFinds;
     std::vector<UINT32> bruteForceWork;

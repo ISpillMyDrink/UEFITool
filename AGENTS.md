@@ -36,6 +36,11 @@ The engine is in `common/`. It builds with Qt types (`QByteArray`, `QString`) or
   and `fitparser.cpp` (FIT, Boot Guard).
 - **Kaitai:** `common/ksy/*.ksy` are the sources of the Kaitai parsers in `common/generated/`. Regenerate
   with `python3 kaitai_regenerate.py` and never edit generated files by hand.
+- **Physical and Virtual views:** the GUI parses the opened image with `FfsParser::setVirtualViews(false)`, so
+  the Physical tree has no synthetic items. The Virtual tree is built separately from the rebuilt image with
+  virtual views on, keeps one root per parsed `Types::Image`, and is read-only; extraction is its context-menu
+  action. Derived views such as the PFAT full SPI image exist only there. The command-line tools use the physical
+  view.
 - **Tree:** `treemodel.*` and `treeitem.*`.
   - An item's header, body and tail never change after it is created; there are deliberately no methods to
     update them.

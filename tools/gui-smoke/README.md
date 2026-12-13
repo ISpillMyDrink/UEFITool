@@ -11,7 +11,9 @@ tools/gui-smoke/run.sh .local/corpus/images/ucp-hp-083C6F24.exe
 ```
 
 The first form checks the Help menu action, the tree context action and that the dialog constructs. The second
-also prints the topic chosen for NVRAM, PSP, ME, padding and file items that the image contains.
+also prints the topic chosen for NVRAM, PSP, ME, padding and file items that the image contains, and checks the
+Physical/Virtual split, the Virtual context menu, derived/changed badges and the only-changes filter. Add
+`--edit` after the image to replace one file body and verify the changed-item badges and filter.
 
 `run.sh` uses `UEFITOOL_GUI_BUILD` to find another GUI build, and `QMAKE` for the Qt 5 qmake when `pkg-config`
 has no `Qt5Widgets`.

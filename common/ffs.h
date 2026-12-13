@@ -141,6 +141,8 @@ typedef struct INTEL_BIOS_GUARD_HEADER_ {
 #define INTEL_BIOS_GUARD_SIGNATURE_HEADER_SIZE 8
 #define INTEL_BIOS_GUARD_SIGNATURE_RSA2K_SIZE  0x204
 #define INTEL_BIOS_GUARD_SIGNATURE_RSA3K_SIZE  0x304
+// A file entry with this flag is a backup copy of a region already in the primary flash layout
+#define PFAT_FILE_FLAG_BACKUP 0x08
 
 typedef struct INTEL_BIOS_GUARD_SIGNATURE_HEADER_ {
     UINT32 Unknown0; // 1 for a 2048-bit key, 2 or 3 for a 3072-bit one

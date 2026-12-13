@@ -24,7 +24,12 @@ QVariant TreeModel::data(const UModelIndex & index, int role) const
     TreeItem* item = static_cast<TreeItem*>(index.internalPointer());
 
     if (role == Qt::DisplayRole) {
-        return item->data(index.column()).toLocal8Bit();
+        UString value = item->data(index.column());
+        if (index.column() == 0 && item->viewState() == ViewStateDerived)
+            value += UString(" [derived]");
+        else if (index.column() == 0 && item->viewState() == ViewStateChanged)
+            value += UString(" [changed]");
+        return value.toLocal8Bit();
     }
 #if defined(QT_GUI_LIB)
     else if (role == Qt::BackgroundRole) {
@@ -410,6 +415,26 @@ void TreeModel::setMarking(const UModelIndex & index, const UINT8 marking)
     emit dataChanged(index, index);
 }
 
+UINT8 TreeModel::viewState(const UModelIndex & index) const
+{
+    if (!index.isValid())
+        return ViewStatePhysical;
+
+    TreeItem* item = static_cast<TreeItem*>(index.internalPointer());
+    return item->viewState();
+}
+
+void TreeModel::setViewState(const UModelIndex & index, const UINT8 state)
+{
+    if (!index.isValid())
+        return;
+
+    TreeItem* item = static_cast<TreeItem*>(index.internalPointer());
+    item->setViewState(state);
+
+    emit dataChanged(index, index);
+}
+
 void TreeModel::setOffset(const UModelIndex & index, const UINT32 offset)
 {
     if (!index.isValid())
@@ -588,7 +613,7 @@ void TreeModel::setUncompressedData(const UModelIndex & index, const UByteArray 
 UModelIndex TreeModel::addItem(const UINT32 offset, const UINT8 type, const UINT8 subtype, const UString & name,
                                const UString & text, const UString & info, const UByteArray & header,
                                const UByteArray & body, const UByteArray & tail, const ItemFixedState fixed,
-                               const UModelIndex & parent, const UINT8 requestedMode)
+                               const UModelIndex & parent, const UINT8 requestedMode, const bool allowEmpty)
 {
     TreeItem* item = 0;
     TreeItem* parentItem = 0;
@@ -620,8 +645,9 @@ UModelIndex TreeModel::addItem(const UINT32 offset, const UINT8 type, const UINT
         }
     }
 
-    // Verify that the item has at least a single byte between its header, body and tail
-    if (header.isEmpty() && body.isEmpty() && tail.isEmpty()) {
+    // Verify that the item has at least a single byte between its header, body and tail. A synthetic item at the
+    // end of its parent may have none, because its content is uncompressed data set after it is added
+    if (!allowEmpty && header.isEmpty() && body.isEmpty() && tail.isEmpty()) {
         return UModelIndex();
     }
 

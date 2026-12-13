@@ -207,6 +207,10 @@ public:
     UINT8 marking(const UModelIndex & index) const;
     void setMarking(const UModelIndex & index, const UINT8 marking);
 
+    // A badge for the Virtual view: derived view, changed by a rebuild, or a physical item
+    UINT8 viewState(const UModelIndex & index) const;
+    void setViewState(const UModelIndex & index, const UINT8 state);
+
     UByteArray full(const UModelIndex & index) const;
     UINT32 fullSize(const UModelIndex & index) const;
 
@@ -239,7 +243,8 @@ public:
     UModelIndex addItem(const UINT32 offset, const UINT8 type, const UINT8 subtype, const UString & name,
                         const UString & text, const UString & info, const UByteArray & header,
                         const UByteArray & body, const UByteArray & tail, const ItemFixedState fixed,
-                        const UModelIndex & parent = UModelIndex(), const UINT8 mode = CREATE_MODE_APPEND);
+                        const UModelIndex & parent = UModelIndex(), const UINT8 mode = CREATE_MODE_APPEND,
+                        const bool allowEmpty = false);
 
     // While set, items appended to the parent of this item are inserted right before it instead,
     // so an area can be parsed into the gap before an item that is already in the tree

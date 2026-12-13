@@ -63,6 +63,20 @@ A PFAT can hold another PFAT after its blocks, for example the out-of-bounds dat
 trailing bytes are parsed as a nested capsule when they start with a PFAT tag, and as padding otherwise. Nested
 PFATs are bounded by the parser's nesting limit.
 
+The header lines are in flash order, and a file whose flags have bit 3 set (08h, 09h) is a backup copy of a region
+that is already in the primary layout. The parser joins the data of the files without that bit, in header order,
+into the full SPI image. The joined bytes are not contiguous in the update, so they become the uncompressed data
+of a zero-size `Full SPI image` item at the end of the PFAT; the parsed image tree is below it. This is a virtual
+view: `FfsParser::setVirtualViews(true)` is needed to add it, and the GUI turns it on only for its read-only
+Virtual tree. The physical tree and the command-line tools show the PFAT blocks only. The item is added when
+every named block was read, there are at least two primary files, the result is at least 1 MiB, and it starts
+with an Intel descriptor signature or holds an `_FVH` volume.
+
+Gigabyte notebook updates are NSIS installers that carry a PFAT (often named `*.FBxx`) together with AFU and a
+batch script. NSIS is a general installer format, not a firmware container, so UEFITool does not unpack it;
+extract the PFAT with 7-Zip and open that file. The parser then assembles the 32 MiB SPI image from the primary
+files.
+
 ## AMI UCP
 
 A UCP update is a file of utility modules used to flash a BIOS. The first 10h-byte header names the whole file:

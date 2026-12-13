@@ -65,6 +65,7 @@ FfsParser::FfsParser(TreeModel* treeModel)
       pspDirectoryDepth(0),
       protectedRegionsBase(0),
       bruteForce(false),
+      virtualViews(false),
       bruteForceFound(0),
       progressCallback(NULL),
       progressContext(NULL),
@@ -770,6 +771,8 @@ USTATUS FfsParser::parseAmiPfat(const UByteArray & buffer, const UINT32 localOff
         return U_OUT_OF_RESOURCES;
 
     // Walk the blocks from the end of the header. The files are laid out in the order of the header entries
+    std::vector<UByteArray> fileData(files.size());
+    std::vector<std::vector<UINT32>> fileBlockOffsets(files.size());
     UINT32 blockOffset = header.Size;
     UINT32 blockNumber = 0;
     UINT32 fileIndex = 0;
@@ -876,6 +879,8 @@ USTATUS FfsParser::parseAmiPfat(const UByteArray & buffer, const UINT32 localOff
         if (!fileName.isEmpty()) {
             blockInfo += UString("\nFile: ") + fileName;
             blockInfo += usprintf("\nBlock: %u of %u", fileBlock + 1, files[fileIndex].blockCount);
+            if (fileIndex < files.size() && (files[fileIndex].flags & PFAT_FILE_FLAG_BACKUP))
+                blockInfo += UString("\nBackup: yes");
         }
         if (signatureLength)
             blockInfo += usprintf("\nSignature size: %Xh (%u)", signatureLength, signatureLength);
@@ -899,6 +904,10 @@ USTATUS FfsParser::parseAmiPfat(const UByteArray & buffer, const UINT32 localOff
         model->addItem(INTEL_BIOS_GUARD_HEADER_SIZE + blockHeader.ScriptSize, Types::PfatBlock, Subtypes::PfatData,
                        UString("BIOS Guard data"), fileName, UString(), UByteArray(), data, UByteArray(), Fixed,
                        blockIndex);
+        if (fileIndex < fileData.size() && fileBlock < files[fileIndex].blockCount) {
+            fileData[fileIndex] += data;
+            fileBlockOffsets[fileIndex].push_back(blockOffset);
+        }
 
         if (signatureLength) {
             const UINT32 signatureOffset = dataOffset + blockHeader.DataSize;
@@ -920,6 +929,51 @@ USTATUS FfsParser::parseAmiPfat(const UByteArray & buffer, const UINT32 localOff
         msg(usprintf("%s: PFAT header names %u blocks, the file holds %u", __FUNCTION__, declaredBlocks,
                      blockNumber),
             index);
+
+    // The blocks of the files without the backup flag make up the primary flash image, in header order. It is
+    // kept as uncompressed data of a zero-size item, because its bytes are not contiguous in the update file
+    if (virtualViews && !files.empty() && blockNumber == declaredBlocks && blockNumber > 0) {
+        UByteArray primary;
+        UINT32 primaryFiles = 0;
+        UINT32 backupFiles = 0;
+        for (size_t i = 0; i < files.size(); i++) {
+            if (files[i].flags & PFAT_FILE_FLAG_BACKUP) {
+                backupFiles++;
+                continue;
+            }
+            primary += fileData[i];
+            primaryFiles++;
+        }
+
+        UINT32 descriptorSignature = 0;
+        const bool hasDescriptor = ByteReader(primary).read(0x10, descriptorSignature)
+            && descriptorSignature == FLASH_DESCRIPTOR_SIGNATURE;
+        if (primaryFiles >= 2
+            && primary.size() >= 0x100000
+            && (hasDescriptor || primary.indexOf(UByteArray("_FVH", 4)) >= 0)) {
+            UString sourceBlocks = "Source blocks:";
+            for (size_t i = 0; i < files.size(); i++) {
+                if (files[i].flags & PFAT_FILE_FLAG_BACKUP)
+                    continue;
+                for (size_t b = 0; b < fileBlockOffsets[i].size(); b++)
+                    sourceBlocks += usprintf(" %Xh", fileBlockOffsets[i][b]);
+            }
+            const UString imageInfo =
+                usprintf("Virtual view: assembled from %u primary files, %u backup files skipped\n"
+                         "Size: %Xh (%u)\n",
+                         primaryFiles, backupFiles, (UINT32)primary.size(), (UINT32)primary.size())
+                + sourceBlocks;
+            const UModelIndex imageIndex = model->addItem(
+                (UINT32)buffer.size(), Types::Image, Subtypes::VirtualImage, UString("Full SPI image"), UString(),
+                imageInfo, UByteArray(), UByteArray(), UByteArray(), Fixed, index, CREATE_MODE_APPEND, true);
+            if (!imageIndex.isValid())
+                return U_OUT_OF_RESOURCES;
+            model->setUncompressedData(imageIndex, primary);
+            model->setCompressed(imageIndex, true);
+            UModelIndex nestedIndex;
+            (void)parseImage(primary, 0, imageIndex, nestedIndex);
+        }
+    }
 
     return U_SUCCESS;
 }

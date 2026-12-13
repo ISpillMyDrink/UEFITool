@@ -40,6 +40,8 @@
 #include <QTimer>
 #include <QTreeView>
 #include <QUrl>
+#include <QPersistentModelIndex>
+#include <vector>
 
 #include "../common/basetypes.h"
 #include "../common/utility.h"
@@ -59,6 +61,8 @@
 
 
 class BruteForceFindsDelegate;
+class QCheckBox;
+class QSortFilterProxyModel;
 
 namespace Ui {
 class UEFITool;
@@ -216,6 +220,21 @@ private:
     QAction* repairGuideAction;
     QAction* repairGuideItemAction;
 
+    // The Virtual view is a separate model, rebuilt from the Physical edits and parsed derived views
+    TreeModel* virtualModel;
+    FfsParser* virtualParser;
+    QTreeView* virtualTreeView;
+    QCheckBox* virtualOnlyChanges;
+    QSplitter* virtualSplitter;
+    QSortFilterProxyModel* virtualProxy;
+    QTimer virtualRefreshTimer;
+    struct VirtualSource {
+        QPersistentModelIndex virtualRoot;
+        QPersistentModelIndex physicalSource;
+        UString details;
+    };
+    std::vector<VirtualSource> virtualSources;
+
     static bool parseProgress(void* context, const UINT8 phase, const UINT64 done, const UINT64 total);
     void parseImage(const QByteArray & buffer, const QString & path);
 
@@ -231,8 +250,16 @@ private:
     void showFitTable();
     void showSecurityInfo();
 
+private slots:
     void showRepairGuide();
     void showRepairGuideForItem();
+
+    void populateVirtualUi(const QModelIndex & current);
+    void refreshVirtualView();
+    void scheduleVirtualRefresh();
+    void extractVirtual();
+    void virtualContextMenu(const QPoint & position);
+    void toggleVirtualOnlyChanges(bool enabled);
     void showBuilderMessages();
 
     void recursivelyUpdateItemExpandedState(QModelIndex root, bool state);
