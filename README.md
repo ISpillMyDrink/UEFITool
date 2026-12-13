@@ -28,31 +28,38 @@ The missing parts are in development.
 ## Image editing
 
 The new engine can rebuild an image in the tree after items were replaced or removed, and save the result:
-* **Replace** a region, volume, file or section as is, or replace the body of a file or section with another file.
+* **Replace** a region, volume, file or section as is, or replace the body of a file or section with another file. Every region type has a replacement path, including EC and microcode regions.
 * **Remove** a file or section. The freed space becomes free space at the end of its volume, and the image keeps its size.
+* **Erase in place** fills a file or section with the volume's empty byte and keeps its size, so every later offset, VTF address and FIT target stays where it was.
+* **Patch bytes** in the full or body hex view of a volume, file, section or region, and apply the patch through the same parser the builder uses.
 * **Rebuild** marks an item and its parents for reconstruction without changing anything else.
-* **Save modified image** writes the rebuilt image to a file, recalculating file and volume checksums and recompressing LZMA and Tiano compressed sections.
+* **Save modified image** writes the rebuilt image to a file, recalculating file and volume checksums and recompressing LZMA and Tiano compressed sections. The result is parsed again and checked before it is written: parser status, tree invariants and item count must hold, and the protected ranges and Boot Guard structures are compared with the opened image.
 
 The image keeps its size, as flash images must. Replacing with larger data is possible when the free space of the volume has room for it. Sections compressed with Zlib, Gzip or Brotli can't be rebuilt.
 
-Removing a file or changing its size moves the files after it. The builder refuses that when a Volume Top File would move, as its fixed address would change, but addresses in the FIT table are not updated, so a same-size replacement is the safe repair edit.
+An edit inside a range that Boot Guard or the vendor hashes asks for confirmation before the build, and an edit that moves a FIT target or changes a protected hash is reported by the post-build check. Removing a file or changing its size moves the files after it; the builder refuses that when a Volume Top File would move, as its fixed address would change.
+
+The title shows a star while edits are unsaved, closing the window offers to save, discard or cancel, and the status bar counts the image's regions, volumes, files and edits.
 
 ## Physical and Virtual views
 
 The Structure dock has two trees. **Physical** is the opened image exactly as it is on flash: no synthetic nodes,
 and all editing happens there. **Virtual** is the rebuilt image after pending edits, plus derived flashable views
-such as the full SPI image assembled from a PFAT. It is read-only and has one root per parsed image; use
-**Extract image...** in the Virtual tree's context menu to save one.
+such as the full SPI image assembled from a PFAT. It is read-only and has one root per parsed image. Its
+context menu is the Physical menu for the item's type, with everything that needs physical bytes disabled;
+**Extract** saves the virtual bytes, and for a derived root the assembled flashable image.
 
 Derived roots are badged `[derived]`, rebuilt items whose bytes changed are badged `[changed]`, and **Only changes**
 hides the unchanged parts while keeping their parents. Selecting a derived root highlights its physical source
 and shows the transformation details in the Information dock. Command-line tools keep the physical view; Virtual
 is a GUI feature.
 
+A root item whose type the automatic detection misses can be parsed again as an Intel image, AMD image, UEFI image (FFS), GbE, ME, BIOS, EC or microcode region from **Parse image as** in its context menu. The chosen parser still validates the bytes, and a parse that finds nothing restores the automatic tree.
+
 ## Update files and capsules
 
 Besides UEFI capsules, Aptio capsules and Toshiba capsules, the parser recognizes the update containers flash tools write:
-* **Insyde iFlash** (`$_IFLASH`) images, including files that hold several images, such as the BIOS and ME images.
+* **Insyde iFlash** (`$_IFLASH`) images, including files that hold several images, such as the BIOS and ME images. Tags padded with underscores are read, and a driver image such as `_DRV_IMG` that carries the real update inside its body is opened down to the BIOS, INI and EC images it holds.
 * **Insyde iFdPacker SFX** executables, with their 7-Zip archive unpacked in memory, obfuscation removed, every file listed, and the inner iFlash image parsed. Encrypted SFX archives are detected but not unpacked; 7-Zip with the Insyde password is needed for those.
 * **AMI BIOS Guard PFAT** (`_AMIPFAT`) updates, with their blocks, BIOS Guard scripts, data and signatures, and the full SPI image assembled from the primary files in flash order.
 * **AMI UCP** (`@UAF`/`@HPU`) utility update files, with their modules, compressed modules decompressed into the tree, and nested UCP, PFAT and Insyde updates parsed in place.
@@ -101,7 +108,7 @@ You can either use [pre-built binaries](https://github.com/LongSoft/UEFITool/rel
 
 ## Known issues
 
-* Image editing rebuilds the image from the tree, so a replacement must fit the free space of its volume, and sections compressed with Zlib, Gzip or Brotli can't be rebuilt. The old engine (`old_engine` branch) and the tools based on it (`UEFIReplace`, `UEFIPatch`) remain an alternative for their patch format and command-line interface.
+* Image editing rebuilds the image from the tree, so a replacement must fit the free space of its volume, and sections compressed with Zlib, Gzip or Brotli can't be rebuilt. FIT addresses are checked after the build but not relocated, so an edit that moves a FIT target is refused by the verification or confirmed as unsafe. The old engine (`old_engine` branch) and the tools based on it (`UEFIReplace`, `UEFIPatch`) remain an alternative for their patch format and command-line interface.
 * Some vendor-specific firmware update files can be opened incorrectly or can't be opened at all. This includes encrypted HP update files, Dell HDR containers, Dell EXE files that are not PFS or PKG, NSIS installers that carry a PFAT (extract the PFAT with 7-Zip first), some InsydeFlash FD files and so on. Enabling support for such files will require massive amount of reverse-engineering which is almost pointless because the updated image can be obtained from BIOS chip where it's already decrypted and unpacked.
 * Intel Firmware Interface Table (FIT) editing is not supported right now. FIT contains pointers to various image components that must be loaded before executing the first CPU instruction from the BIOS chip. Those components include CPU microcode updates, binaries and settings used by BIOS Guard and Boot Guard technologies and some other stuff. More information on FIT can be obtained [here](https://edc.intel.com/content/www/us/en/design/products-and-solutions/software-and-services/firmware-and-bios/firmware-interface-table/firmware-interface-table/).
 * Windows builds of `UEFIExtract` and `UEFIFind` might encounter an issue with folder paths being longer than 260 bytes (`MAX_PATH`) on some input files (see [issue #363](https://github.com/LongSoft/UEFITool/issues/363)). This is a [known Windows limitation](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry), that can be fixed by enabling long paths support via Windows Registry and adding a manifest to the executable file that requires such support. `UEFIExtract` has the required manifest additions since version `A67`, and the required registry file is provided by Microsoft on the page linked above, but this workaround is only available starting with Windows 10 version 1607.   
