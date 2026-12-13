@@ -3441,8 +3441,18 @@ USTATUS FfsParser::parseIntelImage(const UByteArray & intelImage, const UINT32 l
             case Subtypes::DevExp1Region:
                 result = parseDevExp1Region(region.data, region.offset, index, regionIndex);
                 break;
+            case Subtypes::MicrocodeRegion: {
+                // The microcodes in it are items the raw-area scanner reads, like the ones in a volume
+                result = parseGenericRegion(region.type, region.data, region.offset, index, regionIndex);
+                if (result == U_SUCCESS && regionIndex.isValid()) {
+                    result = parseRawArea(regionIndex);
+                    if (result == U_STORES_NOT_FOUND
+                        || result == U_VOLUMES_NOT_FOUND
+                        || result == U_INVALID_VOLUME)
+                        result = U_SUCCESS;
+                }
+            } break;
             case Subtypes::Bios2Region:
-            case Subtypes::MicrocodeRegion:
             case Subtypes::EcRegion:
             case Subtypes::DevExp2Region:
             case Subtypes::IeRegion:

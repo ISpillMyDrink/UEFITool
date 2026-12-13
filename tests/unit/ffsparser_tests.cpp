@@ -110,20 +110,46 @@ static std::string ffsVolume(const std::vector<std::string> & files)
     return header + body + std::string(size - 0x48 - body.size(), '\xFF');
 }
 
-// A 16 KB Intel image with a descriptor, a BIOS region and an EC region; the BIOS holds a volume, so the image
-// parses as a whole one, and the EC holds plain bytes with no parser to break them up
+// One valid Intel microcode update, with a zeroed data area and the checksum that makes its words sum to zero
+static std::string intelMicrocodeUpdate()
+{
+    std::string update(0x60, '\0');
+    put(update, 0, 1, 4);        // Header type
+    put(update, 4, 1, 4);        // Update revision
+    put(update, 8, 0x2024, 2);   // Date year, BCD
+    update[10] = 0x01;           // Date day, BCD
+    update[11] = 0x01;           // Date month, BCD
+    put(update, 12, 0x306A0, 4); // Processor signature
+    put(update, 20, 1, 4);       // Loader revision
+    put(update, 24, 0x22, 4);    // Platform IDs
+    put(update, 28, 0x30, 4);    // Data size
+    put(update, 32, 0x60, 4);    // Total size
+    UINT32 sum = 0;
+    for (size_t i = 0; i < update.size(); i += 4)
+        sum += (UINT32)(UINT8)update[i]
+            | ((UINT32)(UINT8)update[i + 1] << 8)
+            | ((UINT32)(UINT8)update[i + 2] << 16)
+            | ((UINT32)(UINT8)update[i + 3] << 24);
+    put(update, 16, (UINT32)(0 - sum), 4);
+    return update;
+}
+
+// A 16 KB Intel image with a descriptor, a BIOS region, an EC region and a microcode region; the BIOS holds a
+// volume, so the image parses as a whole one, and the EC holds plain bytes with no parser to break them up
 static std::string intelImageWithEcRegion()
 {
     std::string image(0x4000, '\xFF');
     image.replace(0x10, 4, "\x5A\xA5\xF0\x0F", 4); // Descriptor signature
-    // FLMAP0: component base 3, region base 0x54, three regions. FLMAP1: master base 4
-    put(image, 0x14, 3 | (0x54 << 16) | (2 << 24), 4);
+    // FLMAP0: component base 3, region base 0x54, four regions. FLMAP1: master base 4
+    put(image, 0x14, 3 | (0x54 << 16) | (3 << 24), 4);
     put(image, 0x18, 4, 4);
     image[0x32] = 2; // A non-zero read clock makes it a version 2 descriptor, which has regions past microcode
-    // Region section at 0x540: descriptor 0, BIOS 1, EC 2, one 4 KB block each
+    // Region section at 0x540: descriptor 0, BIOS 1, EC 2, microcode 3, one 4 KB block each
     put(image, 0x540, 0, 2);
     put(image, 0x544, 1, 2);
     put(image, 0x546, 1, 2);
+    put(image, 0x55C, 3, 2);
+    put(image, 0x55E, 3, 2);
     put(image, 0x560, 2, 2);
     put(image, 0x562, 2, 2);
     // The region bodies
@@ -131,6 +157,7 @@ static std::string intelImageWithEcRegion()
         1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
     image.replace(0x1000, bios.size(), bios);
     image.replace(0x2000, 0x1000, std::string(0x1000, 'E'));
+    image.replace(0x3000, 0x1000, intelMicrocodeUpdate() + std::string(0x1000 - 0x60, '\xFF'));
     return image;
 }
 
@@ -591,6 +618,7 @@ TEST_CASE("A region without a parser of its own can be replaced")
     TreeModel model;
     FfsParser parser(&model);
     REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::IntelMicrocode) == 1);
     const UModelIndex ec = findItem(model, Types::Region, Subtypes::EcRegion);
     REQUIRE(ec.isValid());
 
