@@ -21,6 +21,8 @@
 #include "../../common/ffsops.h"
 #include "../../common/ffsparser.h"
 #include "../../common/ffsreport.h"
+#include "../../common/me.h"
+#include "../../common/meparser.h"
 #include "../../common/parserinvariants.h"
 #include "../../common/treemodel.h"
 #include "../../common/types.h"
@@ -150,6 +152,56 @@ static std::string smbiosBlob()
     entry.replace(0x10, 5, "_DMI_");
     put(entry, 0x16, structures.size(), 2);
     return entry + structures;
+}
+
+static void putArray(UByteArray & bytes, const size_t offset, const UINT64 value, const size_t size)
+{
+    for (size_t i = 0; i < size; i++)
+        bytes[(int)(offset + i)] = (char)((value >> (8 * i)) & 0xFF);
+}
+
+// The chunk index of the CSE file system, used to build a one-page MFS for the state test
+static UINT16 testMfsIndex(const UINT16 value, UINT16 crc)
+{
+    static UINT16 table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (UINT32 i = 0; i < 256; i++) {
+            UINT32 v = i << 8;
+            for (UINT32 bit = 0; bit < 8; bit++)
+                v = ((v << 1) ^ ((v & 0x8000) ? 0x1021 : 0)) & 0xFFFF;
+            table[i] = (UINT16)v;
+        }
+        ready = true;
+    }
+    const UINT8 bytes[2] = { (UINT8)(value & 0xFF), (UINT8)(value >> 8) };
+    for (UINT32 i = 0; i < 2; i++)
+        crc = (UINT16)((table[bytes[i] ^ (crc >> 8)] ^ (crc << 8)) & 0x3FFF);
+    return crc;
+}
+
+// A one-page MFS whose volume has 16 file IDs and the given low-level file present with one chunk
+static UByteArray mfsWithFile(const UINT16 file)
+{
+    UByteArray volume(0x400, '\0');
+    putArray(volume, 0, 0x724F6201, 4);
+    putArray(volume, 4, 1, 4);
+    putArray(volume, 8, 0x400, 4);
+    putArray(volume, 0x0C, 16, 2);
+    putArray(volume, 0x0E + file * 2, 1, 2);
+
+    UByteArray page(0x2000, '\0');
+    putArray(page, 0, 0xAA557887, 4);
+    UINT16 previous = 0;
+    for (UINT32 i = 0; i < 16; i++) {
+        const UINT16 id = (UINT16)(testMfsIndex(previous, 0x3FFF) ^ i);
+        putArray(page, 0x12 + i * 2, id, 2);
+        for (UINT32 b = 0; b < 0x40; b++)
+            page[0x104 + i * 0x42 + b] = volume[i * 0x40 + b];
+        previous = (UINT16)i;
+    }
+    putArray(page, 0x12 + 16 * 2, 0xFFFF, 2);
+    return page;
 }
 
 // A file with a GUID of 16 copies of one byte, a valid header checksum, no data checksum, and the state of a
@@ -1604,6 +1656,13 @@ TEST_CASE("EC firmware is detected in a region and in BIOS padding")
     REQUIRE(mecPadding.isValid());
     CHECK(mecModel.name(mecPadding) == "Microchip EC firmware");
     CHECK(str(mecModel.info(mecPadding)).find("Vendor: Microchip") != std::string::npos);
+}
+
+TEST_CASE("ME file system state comes from the MFS low-level file IDs")
+{
+    CHECK(MeParser::mfsFileSystemState(mfsWithFile(8)) == "Initialized");
+    CHECK(MeParser::mfsFileSystemState(mfsWithFile(7)) == "Configured");
+    CHECK(MeParser::mfsFileSystemState(mfsWithFile(6)) == "Unconfigured");
 }
 
 TEST_CASE("Comparing two images lists changed, moved, added and removed items")

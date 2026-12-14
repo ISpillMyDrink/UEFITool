@@ -295,6 +295,7 @@ private:
                               UModelIndex & index);
 
     UString getMeVersionFromPartition(const UByteArray & partition);
+    UString getMeSvnFromPartition(const UByteArray & partition);
     USTATUS parseBpdtRegion(const UByteArray & region, const UINT32 localOffset, const UINT32 sbpdtOffsetFixup,
                             const UModelIndex & parent, UModelIndex & index, UString & meVersion);
     USTATUS parseCpdRegion(const UByteArray & region, const UINT32 localOffset, const UModelIndex & parent,

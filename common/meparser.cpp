@@ -57,6 +57,129 @@ struct IFWI_PARTITION_INFO {
     }
 };
 
+// MFS is a chunked flash file system: 8 KB pages with a 12h-byte header, system pages holding the volume
+// chunk index and data pages holding the chunks themselves. The file IDs in the volume say which low-level
+// files exist, which is how ME Analyzer derives the file system state.
+static UINT16 mfsCrcTable[256];
+static bool mfsCrcTableReady = false;
+
+static void mfsInitCrcTable()
+{
+    for (UINT32 i = 0; i < 256; i++) {
+        UINT32 value = i << 8;
+        for (UINT32 bit = 0; bit < 8; bit++)
+            value = ((value << 1) ^ ((value & 0x8000) ? 0x1021 : 0)) & 0xFFFF;
+        mfsCrcTable[i] = (UINT16)value;
+    }
+    mfsCrcTableReady = true;
+}
+
+static UINT16 mfsCrcIndex(UINT16 value, UINT16 crc)
+{
+    const UINT8 bytes[2] = { (UINT8)(value & 0xFF), (UINT8)(value >> 8) };
+    for (UINT32 i = 0; i < 2; i++)
+        crc = (UINT16)((mfsCrcTable[bytes[i] ^ (crc >> 8)] ^ (crc << 8)) & 0x3FFF);
+    return crc;
+}
+
+static UINT16 mfsRead16(const UByteArray & data, const UINT32 offset)
+{
+    return (UINT16)((UINT8)data[offset] | ((UINT16)(UINT8)data[offset + 1] << 8));
+}
+
+UString MeParser::mfsFileSystemState(const UByteArray & mfs)
+{
+    const UINT32 pageSize = 0x2000;
+    if (mfs.size() < (int)pageSize || mfs.size() % pageSize != 0)
+        return UString();
+    if (!mfsCrcTableReady)
+        mfsInitCrcTable();
+
+    std::map<UINT32, UByteArray> chunks;
+    UINT32 totalChunks = 0;
+    UINT32 maxSystemChunk = 0;
+    bool dataPageFound = false;
+    const UINT32 pageCount = (UINT32)mfs.size() / pageSize;
+    for (UINT32 page = 0; page < pageCount; page++) {
+        const UINT32 start = page * pageSize;
+        if ((UINT8)mfs[start] != 0x87
+            || (UINT8)mfs[start + 1] != 0x78
+            || (UINT8)mfs[start + 2] != 0x55
+            || (UINT8)mfs[start + 3] != 0xAA)
+            continue; // An erased or scratch page
+        const UINT32 first = mfsRead16(mfs, start + 0x0E);
+        if (first == 0) {
+            // System page: 120 chunk IDs and their 40h-byte payloads
+            UINT16 previous = 0;
+            for (UINT32 i = 0; i < 120; i++) {
+                const UINT16 id = mfsRead16(mfs, start + 0x12 + i * 2);
+                if (id == 0x7FFF || id == 0xFFFF)
+                    break;
+                const UINT16 chunk = (UINT16)(mfsCrcIndex(previous, 0x3FFF) ^ id);
+                previous = chunk;
+                const UINT32 payload = start + 0x104 + i * 0x42;
+                if (payload + 0x40 > (UINT32)mfs.size())
+                    return UString();
+                chunks[chunk] = mfs.mid(payload, 0x40);
+                maxSystemChunk = maxSystemChunk < chunk ? chunk : maxSystemChunk;
+            }
+        }
+        else {
+            dataPageFound = true;
+            totalChunks = (totalChunks == 0 || first < totalChunks) ? first : totalChunks;
+            for (UINT32 i = 0; i < 122; i++) {
+                if ((UINT8)mfs[start + 0x12 + i] != 0)
+                    continue;
+                const UINT32 payload = start + 0x8C + i * 0x42;
+                if (payload + 0x40 > (UINT32)mfs.size())
+                    return UString();
+                chunks[first + i] = mfs.mid(payload, 0x40);
+            }
+        }
+    }
+
+    if (!dataPageFound)
+        totalChunks = maxSystemChunk + 1;
+    if (totalChunks < 8)
+        return UString();
+
+    UByteArray volume(totalChunks * 0x40, '\0');
+    for (std::map<UINT32, UByteArray>::const_iterator it = chunks.begin(); it != chunks.end(); ++it) {
+        if (it->first >= totalChunks || it->second.size() != 0x40)
+            continue;
+        for (UINT32 i = 0; i < 0x40; i++)
+            volume[it->first * 0x40 + i] = it->second[i];
+    }
+
+    // The volume header has the MFS signature, version, capacity and file count; file IDs follow at Eh
+    const UINT32 signature = (UINT32)(UINT8)volume[0]
+        | ((UINT32)(UINT8)volume[1] << 8)
+        | ((UINT32)(UINT8)volume[2] << 16)
+        | ((UINT32)(UINT8)volume[3] << 24);
+    if (signature != 0x724F6201)
+        return UString();
+    const UINT16 fileCount = mfsRead16(volume, 0x0C);
+    if (fileCount == 0 || 0x0E + (UINT32)fileCount * 2 > (UINT32)volume.size())
+        return UString();
+
+    bool initialized = false;
+    bool configured = false;
+    for (UINT32 id = 0; id < fileCount && id < 10; id++) {
+        const UINT16 chain = mfsRead16(volume, 0x0E + id * 2);
+        if (chain == 0 || chain == 0xFFFE || chain == 0xFFFF)
+            continue;
+        if (id <= 5 || id == 8)
+            initialized = true;
+        else if (id == 7 || id == 9)
+            configured = true;
+    }
+    if (initialized)
+        return UString("Initialized");
+    if (configured)
+        return UString("Configured");
+    return UString("Unconfigured");
+}
+
 USTATUS MeParser::parseMeRegionBody(const UModelIndex & index)
 {
     // Sanity check
@@ -64,6 +187,7 @@ USTATUS MeParser::parseMeRegionBody(const UModelIndex & index)
         return U_INVALID_PARAMETER;
 
     UString meVersion;
+    meFamily = meSku = meSvn = meFptVersion = meFitcVersion = meFileSystemState = UString();
     USTATUS status = U_INVALID_ME_PARTITION_TABLE;
     bool parsing_done = false;
 
@@ -135,13 +259,25 @@ USTATUS MeParser::parseMeRegionBody(const UModelIndex & index)
         msg(usprintf("%s: unknown ME region format", __FUNCTION__), index);
     }
 
-    // Add version info
+    // Add version and the metadata the FPT/MFS and manifest give
     if (meVersion.isEmpty()) {
         model->addInfo(index, UString("Version: unknown\n"));
     }
     else {
         model->addInfo(index, UString("Version: ") + meVersion + UString("\n"));
     }
+    if (!meFamily.isEmpty())
+        model->addInfoLine(index, UString("Family: ") + meFamily);
+    if (!meSku.isEmpty())
+        model->addInfoLine(index, UString("SKU: ") + meSku);
+    if (!meSvn.isEmpty())
+        model->addInfoLine(index, UString("SVN: ") + meSvn);
+    if (!meFptVersion.isEmpty())
+        model->addInfoLine(index, UString("FPT version: ") + meFptVersion);
+    if (!meFitcVersion.isEmpty())
+        model->addInfoLine(index, UString("FITC version: ") + meFitcVersion);
+    if (!meFileSystemState.isEmpty())
+        model->addInfoLine(index, UString("File system state: ") + meFileSystemState);
 
     return status;
 }
@@ -215,6 +351,55 @@ USTATUS MeParser::parseFptRegion(const UByteArray & region, const UModelIndex & 
         msg(usprintf("%s: ME region too small to fit the FPT partition table", __FUNCTION__), parent);
         return U_INVALID_ME_PARTITION_TABLE;
     }
+
+    // Collect the generation, SKU hint, SVN and MFS state from the partition names and their data
+    bool hasMfs = false;
+    bool hasEfs = false;
+    bool hasAfs = false;
+    bool corporateHint = false;
+    for (size_t i = 0; i < entries.size(); i++) {
+        const UString partName = visibleAsciiOrHex(reinterpret_cast<const UINT8*>(entries[i].Name), 4);
+        if (partName == UString("MFS") || partName == UString("MFSB"))
+            hasMfs = true;
+        else if (partName == UString("EFFS") || partName == UString("EFS"))
+            hasEfs = true;
+        else if (partName == UString("AFSP")
+                 || partName == UString("DVLC")
+                 || partName == UString("NVMS")
+                 || partName == UString("DNXP"))
+            hasAfs = true;
+        if (partName == UString("WCOD") || partName == UString("LOCL") || partName == UString("FTUP"))
+            corporateHint = true;
+
+        const UINT32 partOffset = entries[i].Offset;
+        const UINT32 partSize = entries[i].Size;
+        if (partOffset > (UINT32)region.size() || partSize > (UINT32)region.size() - partOffset)
+            continue;
+        const UByteArray partition = region.mid(partOffset, partSize);
+        if (partName == UString("FTPR") || partName == UString("RBEP")) {
+            const UString svn = ffsParser->getMeSvnFromPartition(partition);
+            if (!svn.isEmpty())
+                meSvn = svn;
+        }
+        if (partName == UString("MFS") && !partition.isEmpty()) {
+            meFileSystemState = mfsFileSystemState(partition);
+            if (meFileSystemState.isEmpty())
+                meFileSystemState = UString("MFS present, state unknown");
+        }
+    }
+    if (hasMfs)
+        meFamily = UString("CSME");
+    else if (hasAfs)
+        meFamily = UString("TXE");
+    else if (hasEfs)
+        meFamily = UString("ME/TXE");
+    if (corporateHint)
+        meSku = UString("Corporate (partition hint)");
+    else if (hasMfs || hasEfs)
+        meSku = UString("Consumer/unknown (partition hint)");
+    meFptVersion = usprintf("%02Xh", ptHeader.HeaderVersion);
+    meFitcVersion =
+        usprintf("%u.%u.%u.%u", ptHeader.FitcMajor, ptHeader.FitcMinor, ptHeader.FitcHotfix, ptHeader.FitcBuild);
 
     // Get info
     UByteArray header = region.left(romBypassVectorSize + sizeof(FPT_HEADER));

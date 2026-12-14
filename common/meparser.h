@@ -37,6 +37,9 @@ public:
     // Clears messages
     void clearMessages() { messagesVector.clear(); }
 
+    // The CSE file system state from an MFS partition: Initialized, Configured, Unconfigured or empty
+    static UString mfsFileSystemState(const UByteArray & mfs);
+
     // ME parsing
     USTATUS parseMeRegionBody(const UModelIndex & index);
     USTATUS parseOsseRegionBody(const UModelIndex & index);
@@ -53,6 +56,14 @@ private:
     TreeModel* model;
     FfsParser* ffsParser;
     std::vector<std::pair<UString, UModelIndex>> messagesVector;
+
+    // Facts from the FPT and the MFS, collected while the ME region is parsed
+    UString meFamily;
+    UString meSku;
+    UString meSvn;
+    UString meFptVersion;
+    UString meFitcVersion;
+    UString meFileSystemState;
 
     void msg(const UString message, const UModelIndex index = UModelIndex())
     {
@@ -86,6 +97,12 @@ public:
     }
     // Clears messages
     void clearMessages() { }
+
+    static UString mfsFileSystemState(const UByteArray & mfs)
+    {
+        U_UNUSED_PARAMETER(mfs);
+        return UString();
+    }
 
     // ME parsing
     USTATUS parseMeRegionBody(const UModelIndex & index)

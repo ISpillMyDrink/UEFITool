@@ -8549,6 +8549,23 @@ UString FfsParser::getMeVersionFromPartition(const UByteArray & partition)
     return usprintf("%u.%u.%u.%u", ver.Major, ver.Minor, ver.Bugfix, ver.Build);
 }
 
+UString FfsParser::getMeSvnFromPartition(const UByteArray & partition)
+{
+    // The manifest tag is at 1Ch of the header, so the TCB SVN at 2Ch is 10h after the tag
+    UINT32 signature = ME_VERSION_SIGNATURE2;
+    UByteArray tag(reinterpret_cast<const char*>(&signature), sizeof(signature));
+    INT32 offset = (INT32)partition.indexOf(tag);
+    if (offset < 0) {
+        signature = ME_VERSION_SIGNATURE;
+        tag = UByteArray(reinterpret_cast<const char*>(&signature), sizeof(signature));
+        offset = (INT32)partition.indexOf(tag);
+    }
+    UINT32 svn = 0;
+    if (offset < 0 || !ByteReader(partition).read((UINT32)offset + 0x10, svn))
+        return UString();
+    return usprintf("%u", svn);
+}
+
 USTATUS FfsParser::parseBpdtRegion(const UByteArray & region, const UINT32 localOffset,
                                    const UINT32 sbpdtOffsetFixup, const UModelIndex & parent, UModelIndex & index,
                                    UString & meVersion)
