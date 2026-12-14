@@ -12,6 +12,9 @@
  */
 
 #include "ffsreport.h"
+
+#include <map>
+
 #include "ffs.h"
 #include "utility.h"
 
@@ -369,6 +372,130 @@ std::vector<IdentityField> findIdentityFields(const TreeModel & model)
     for (int i = 0; i < model.rowCount(); i++)
         scanIdentityLeaves(model, model.index(i, 0), fields);
     return fields;
+}
+
+// One item flattened for comparison. Physical items are keyed by their base, compressed ones by their path
+struct CompareItem {
+    UString key;
+    UString identity;
+    UString path;
+    UString type;
+    UString name;
+    UString where;
+    UINT32 size;
+    UINT32 crc;
+    UINT32 order;
+    bool leaf;
+};
+
+static void collectCompareItems(const TreeModel & model, const UModelIndex & index, const UString & path,
+                                const UINT32 order, std::vector<CompareItem> & items)
+{
+    if (!index.isValid())
+        return;
+    const UModelIndex parent = index.parent();
+    const bool hasBase = !model.compressed(index) && (!parent.isValid() || !model.compressed(parent));
+    UByteArray data = model.full(index);
+    if (data.isEmpty() && model.compressed(index))
+        data = model.uncompressedData(index);
+    const UINT32 crc = (UINT32)crc32(0, reinterpret_cast<const UINT8*>(data.constData()), (uInt)data.size());
+
+    CompareItem item;
+    item.type = itemTypeToUString(model.type(index))
+        + UString(" / ")
+        + itemSubtypeToUString(model.type(index), model.subtype(index));
+    item.name = model.name(index);
+    if (!model.text(index).isEmpty())
+        item.name += UString(" ") + model.text(index);
+    item.path = path;
+    item.size = (UINT32)data.size();
+    item.crc = crc;
+    item.order = order;
+    item.leaf = model.rowCount(index) == 0;
+    item.where = hasBase ? usprintf("%08Xh", model.base(index)) : path;
+    item.identity = usprintf("%u:%u:", model.type(index), model.subtype(index)) + item.name;
+    item.key = hasBase
+        ? usprintf("B:%08X:%u:%u:", model.base(index), model.type(index), model.subtype(index)) + item.name
+        : UString("P:") + path + UString(":") + item.identity;
+    items.push_back(item);
+
+    for (int i = 0; i < model.rowCount(index); i++) {
+        const UString childPath = path.isEmpty() ? usprintf("%d", i) : path + UString(".") + usprintf("%d", i);
+        collectCompareItems(model, model.index(i, 0, index), childPath, order + 1 + i, items);
+    }
+}
+
+std::vector<ImageDifference> compareImages(const TreeModel & before, const TreeModel & after)
+{
+    std::vector<CompareItem> beforeItems, afterItems;
+    for (int i = 0; i < before.rowCount(); i++)
+        collectCompareItems(before, before.index(i, 0), usprintf("%d", i), 0, beforeItems);
+    for (int i = 0; i < after.rowCount(); i++)
+        collectCompareItems(after, after.index(i, 0), usprintf("%d", i), 0, afterItems);
+
+    std::map<UString, size_t> beforeByKey, afterByKey;
+    for (size_t i = 0; i < beforeItems.size(); i++)
+        beforeByKey[beforeItems[i].key] = i;
+    for (size_t i = 0; i < afterItems.size(); i++)
+        afterByKey[afterItems[i].key] = i;
+
+    std::vector<bool> beforeMatched(beforeItems.size(), false), afterMatched(afterItems.size(), false);
+    std::vector<ImageDifference> differences;
+    const auto add = [&differences](const UString & kind, const CompareItem & item, const UString & detail) {
+        ImageDifference difference;
+        difference.kind = kind;
+        difference.itemType = item.type;
+        difference.name = item.name;
+        difference.where = item.where;
+        difference.detail = detail;
+        differences.push_back(difference);
+    };
+
+    // Items at the same base (or path) with different bytes
+    for (std::map<UString, size_t>::const_iterator it = beforeByKey.begin(); it != beforeByKey.end(); ++it) {
+        const std::map<UString, size_t>::const_iterator found = afterByKey.find(it->first);
+        if (found == afterByKey.end())
+            continue;
+        const CompareItem & oldItem = beforeItems[it->second];
+        const CompareItem & newItem = afterItems[found->second];
+        beforeMatched[it->second] = true;
+        afterMatched[found->second] = true;
+        // An ancestor's bytes change with any descendant, so only the leaf item that differs is reported
+        if (oldItem.leaf && newItem.leaf && (oldItem.crc != newItem.crc || oldItem.size != newItem.size))
+            add(UString("changed"), newItem,
+                usprintf("size %Xh -> %Xh, CRC32 %08Xh -> %08Xh", oldItem.size, newItem.size, oldItem.crc,
+                         newItem.crc));
+    }
+
+    // An item that kept its identity and bytes but moved to another address
+    for (size_t i = 0; i < beforeItems.size(); i++) {
+        if (beforeMatched[i])
+            continue;
+        for (size_t j = 0; j < afterItems.size(); j++) {
+            if (afterMatched[j]
+                || afterItems[j].identity != beforeItems[i].identity
+                || afterItems[j].crc != beforeItems[i].crc
+                || afterItems[j].size != beforeItems[i].size)
+                continue;
+            beforeMatched[i] = true;
+            afterMatched[j] = true;
+            add(UString("moved"), afterItems[j],
+                UString("from ") + beforeItems[i].where + UString(" to ") + afterItems[j].where);
+            break;
+        }
+    }
+
+    for (size_t i = 0; i < beforeItems.size(); i++) {
+        if (!beforeMatched[i])
+            add(UString("removed"), beforeItems[i],
+                usprintf("size %Xh, CRC32 %08Xh", beforeItems[i].size, beforeItems[i].crc));
+    }
+    for (size_t i = 0; i < afterItems.size(); i++) {
+        if (!afterMatched[i])
+            add(UString("added"), afterItems[i],
+                usprintf("size %Xh, CRC32 %08Xh", afterItems[i].size, afterItems[i].crc));
+    }
+    return differences;
 }
 
 // The columns before an item's name, which the tree and the list of finds share

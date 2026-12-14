@@ -113,6 +113,8 @@ int main(int argc, char** argv)
     std::printf("identity information action: %s\n", identity ? "yes" : "no");
     QAction* transplant = tool.findChild<QAction*>("actionTransplantBlock");
     std::printf("transplant block action: %s\n", transplant ? "yes" : "no");
+    QAction* compare = tool.findChild<QAction*>("actionCompareImages");
+    std::printf("compare images action: %s\n", compare ? "yes" : "no");
     QAction* insertInto = tool.findChild<QAction*>("actionInsertInto");
     QAction* insertBefore = tool.findChild<QAction*>("actionInsertBefore");
     QAction* insertAfter = tool.findChild<QAction*>("actionInsertAfter");

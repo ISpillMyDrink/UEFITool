@@ -164,6 +164,7 @@ private slots:
 
     void generateReport();
     void showIdentityInfo();
+    void compareWithImage();
 
     void hashCrc32();
     void hashSha1();

@@ -1536,6 +1536,45 @@ TEST_CASE("A raw section holding several ACPI definition blocks parses all of th
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
+TEST_CASE("Comparing two images lists changed, moved, added and removed items")
+{
+    const UByteArray left = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))))));
+    const UByteArray changedRight = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'y'))))));
+    TreeModel leftModel, changedModel;
+    FfsParser leftParser(&leftModel), changedParser(&changedModel);
+    REQUIRE(leftParser.parse(left) == U_SUCCESS);
+    REQUIRE(changedParser.parse(changedRight) == U_SUCCESS);
+
+    const std::vector<ImageDifference> changed = compareImages(leftModel, changedModel);
+    int changedCount = 0;
+    for (size_t i = 0; i < changed.size(); i++)
+        changedCount += changed[i].kind == "changed" ? 1 : 0;
+    CHECK(changedCount == 1);
+
+    const UByteArray movedRight = toBytes(ffsVolume(std::vector<std::string>(
+        { ffsFile(0x44, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(16, 'n'))),
+          ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x'))) })));
+    TreeModel movedModel;
+    FfsParser movedParser(&movedModel);
+    REQUIRE(movedParser.parse(movedRight) == U_SUCCESS);
+    const std::vector<ImageDifference> moved = compareImages(leftModel, movedModel);
+    int movedCount = 0, addedCount = 0;
+    for (size_t i = 0; i < moved.size(); i++) {
+        movedCount += moved[i].kind == "moved" ? 1 : 0;
+        addedCount += moved[i].kind == "added" ? 1 : 0;
+    }
+    CHECK(movedCount == 1);
+    CHECK(addedCount >= 1);
+
+    const std::vector<ImageDifference> removed = compareImages(movedModel, leftModel);
+    int removedCount = 0;
+    for (size_t i = 0; i < removed.size(); i++)
+        removedCount += removed[i].kind == "removed" ? 1 : 0;
+    CHECK(removedCount >= 1);
+}
+
 TEST_CASE("A file can be replaced with a file from another parsed image")
 {
     const UByteArray donorImage = toBytes(ffsVolume(std::vector<std::string>(

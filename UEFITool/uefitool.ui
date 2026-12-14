@@ -302,6 +302,7 @@
     <addaction name="separator"/>
     <addaction name="actionGenerateReport"/>
     <addaction name="actionIdentityInfo"/>
+    <addaction name="actionCompareImages"/>
     <addaction name="separator"/>
     <addaction name="actionLoadGuidDatabase"/>
     <addaction name="actionLoadDefaultGuidDatabase"/>
@@ -977,6 +978,14 @@
    </property>
    <property name="text">
     <string>&amp;Identity information...</string>
+   </property>
+  </action>
+  <action name="actionCompareImages">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Compare with image...</string>
    </property>
   </action>
   <action name="actionUnloadGuidDatabase">

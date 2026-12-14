@@ -35,6 +35,19 @@ struct IdentityField {
 // Scans the leaves of a parsed image for the identity blocks a repair shop moves between boards
 std::vector<IdentityField> findIdentityFields(const TreeModel & model);
 
+// One item-level difference between two parsed images
+struct ImageDifference {
+    UString kind; // "added", "removed", "changed" or "moved"
+    UString itemType;
+    UString name;
+    UString where;
+    UString detail;
+};
+
+// Compares the physical items of two parsed images by base address, by path for compressed items and by
+// identity for items that changed address
+std::vector<ImageDifference> compareImages(const TreeModel & before, const TreeModel & after);
+
 class FfsReport {
 public:
     FfsReport(TreeModel* treeModel) : model(treeModel) { }

@@ -566,6 +566,7 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionExportDiscoveredKeys, SIGNAL(triggered()), this, SLOT(exportDiscoveredKeys()));
     connect(ui->actionGenerateReport, SIGNAL(triggered()), this, SLOT(generateReport()));
     connect(ui->actionIdentityInfo, SIGNAL(triggered()), this, SLOT(showIdentityInfo()));
+    connect(ui->actionCompareImages, SIGNAL(triggered()), this, SLOT(compareWithImage()));
     connect(ui->actionToggleBootGuardMarking, SIGNAL(toggled(bool)), this, SLOT(toggleBootGuardMarking(bool)));
     connect(ui->actionBruteForce, SIGNAL(triggered()), this, SLOT(bruteForceSearch()));
     connect(ui->actionCopyItemName, SIGNAL(triggered()), this, SLOT(copyItemName()));
@@ -710,6 +711,7 @@ void UEFITool::init()
     ui->actionInsertBefore->setEnabled(false);
     ui->actionInsertAfter->setEnabled(false);
     ui->actionIdentityInfo->setEnabled(false);
+    ui->actionCompareImages->setEnabled(false);
     ui->actionGoToBase->setEnabled(false);
     ui->actionGoToAddress->setEnabled(false);
     ui->actionExportDiscoveredKeys->setEnabled(false);
@@ -2770,6 +2772,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
     // Enable generateReport
     ui->actionGenerateReport->setEnabled(true);
     ui->actionIdentityInfo->setEnabled(true);
+    ui->actionCompareImages->setEnabled(true);
 
     // Enable exporting the Boot Guard public keys the image has
     ui->actionExportDiscoveredKeys->setEnabled(!ffsParser->getPublicKeys().empty());
@@ -3621,6 +3624,89 @@ void UEFITool::showIdentityInfo()
     buttons->addWidget(close);
     layout->addLayout(buttons);
     dialog.resize(900, 480);
+    dialog.exec();
+}
+
+void UEFITool::compareWithImage()
+{
+    if (!model)
+        return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Select the image to compare with"), openImageDir,
+        tr("Firmware images (*.bin *.rom *.fd *.cap *.scap *.bio *.wph *.dec);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Comparison failed"), tr("Can't open the image to compare"),
+                              QMessageBox::Ok);
+        return;
+    }
+    const QByteArray bytes = inputFile.readAll();
+    inputFile.close();
+
+    TreeModel otherModel;
+    FfsParser otherParser(&otherModel);
+    (void)otherParser.parse(UByteArray(bytes.constData(), bytes.size()));
+    if (otherModel.rowCount() == 0) {
+        QMessageBox::critical(this, tr("Comparison failed"),
+                              tr("The image to compare could not be parsed, or holds no items"), QMessageBox::Ok);
+        return;
+    }
+
+    const std::vector<ImageDifference> differences = compareImages(*model, otherModel);
+    if (differences.empty()) {
+        QMessageBox::information(this, tr("Comparison"),
+                                 tr("No item differs between this image and %1.").arg(QFileInfo(path).fileName()),
+                                 QMessageBox::Ok);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(
+        tr("Comparison with %1 (%2 differences)").arg(QFileInfo(path).fileName()).arg(differences.size()));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QTableWidget* table = new QTableWidget(&dialog);
+    table->setColumnCount(5);
+    table->setHorizontalHeaderLabels(
+        QStringList() << tr("Change") << tr("Type") << tr("Name") << tr("Base/path") << tr("Detail"));
+    table->setRowCount((int)differences.size());
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->horizontalHeader()->setStretchLastSection(true);
+    for (size_t i = 0; i < differences.size(); i++) {
+        const QStringList columns = QStringList()
+            << differences[i].kind
+            << differences[i].itemType
+            << differences[i].name
+            << differences[i].where
+            << differences[i].detail;
+        for (int j = 0; j < columns.size(); j++)
+            table->setItem((int)i, j, new QTableWidgetItem(columns[j]));
+    }
+    fitTableColumns(table);
+    layout->addWidget(table);
+
+    QHBoxLayout* buttons = new QHBoxLayout;
+    QPushButton* copyAll = new QPushButton(tr("Copy all"), &dialog);
+    QDialogButtonBox* close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(copyAll, &QPushButton::clicked, &dialog, [table] {
+        QStringList lines;
+        for (int row = 0; row < table->rowCount(); row++) {
+            QStringList cells;
+            for (int column = 0; column < table->columnCount(); column++)
+                cells << (table->item(row, column) ? table->item(row, column)->text() : QString());
+            lines << cells.join(QStringLiteral("\t"));
+        }
+        QApplication::clipboard()->setText(lines.join(QStringLiteral("\n")));
+    });
+    buttons->addWidget(copyAll);
+    buttons->addStretch();
+    buttons->addWidget(close);
+    layout->addLayout(buttons);
+    dialog.resize(900, 500);
     dialog.exec();
 }
 
