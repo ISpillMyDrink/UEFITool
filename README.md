@@ -99,7 +99,7 @@ The audit, including which pages are only placeholders and which claims are not 
 ## Derived projects
 
 There are some other projects that use UEFITool's engine:
-* UEFIExtract, which uses ffsParser to parse supplied firmware image into a tree structure and dumps the parsed structure recursively on the FS. Jethro Beekman's [tree](https://github.com/jethrogb/uefireverse) utility can be used to work with the extracted tree.
+* UEFIExtract, which uses ffsParser to parse supplied firmware image into a tree structure and dumps the parsed structure recursively on the FS. Jethro Beekman's [tree](https://github.com/jethrogb/uefireverse) utility can be used to work with the extracted tree. Its `--diff BEFORE AFTER` mode prints the items added, removed, moved or changed between two images as tab-separated change, type, name, base/path and detail lines.
 * UEFIFind, which uses ffsParser to find image elements containing a specified pattern. It was developed for [UBU](https://winraid.level1techs.com/t/tool-guide-news-uefi-bios-updater-ubu/30357) project.
 
 ## Alternatives
