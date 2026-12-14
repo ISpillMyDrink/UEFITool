@@ -376,7 +376,8 @@ static bool signatureAt(const UByteArray & data, const UINT64 offset, const UINT
 }
 
 // An FPT follows a ROM bypass vector of 10h bytes when its header checksum covers them (header length 30h) or when
-// they are zero, as in ME regions; FPT 2.1 headers have none. A table starts at the vector when it has one
+// they are uniform 00h or FFh, as in ME regions and CSME 12+ EXTR images. A table starts at the vector when it has
+// one
 static bool fptStoreStartsAt(const UByteArray & data, const UINT32 offset)
 {
     for (UINT32 vector = 0; vector <= ME_ROM_BYPASS_VECTOR_SIZE; vector += ME_ROM_BYPASS_VECTOR_SIZE) {
@@ -384,12 +385,17 @@ static bool fptStoreStartsAt(const UByteArray & data, const UINT32 offset)
         if (!signatureAt(data, signatureOffset, FPT_HEADER_SIGNATURE))
             continue;
         FPT_HEADER header;
+        if (!ByteReader(data).read(signatureOffset, header))
+            continue;
+        // The vector is zero-filled in ME images and FF-filled in CSME 12+ EXTR images. FPT 2.1 has no vector in
+        // the checksum, but the store still starts at the uniform prefix before the signature
+        const UByteArray prefix = signatureOffset >= ME_ROM_BYPASS_VECTOR_SIZE
+            ? data.mid((int)(signatureOffset - ME_ROM_BYPASS_VECTOR_SIZE), ME_ROM_BYPASS_VECTOR_SIZE)
+            : UByteArray();
         const bool hasVector = signatureOffset >= ME_ROM_BYPASS_VECTOR_SIZE
-            && ByteReader(data).read(signatureOffset, header)
-            && header.HeaderVersion != FPT_HEADER_VERSION_21
             && (header.HeaderLength == ME_ROM_BYPASS_VECTOR_SIZE + sizeof(FPT_HEADER)
-                || data.mid((int)(signatureOffset - ME_ROM_BYPASS_VECTOR_SIZE), ME_ROM_BYPASS_VECTOR_SIZE)
-                    == UByteArray(ME_ROM_BYPASS_VECTOR_SIZE, '\x00'));
+                || prefix == UByteArray(ME_ROM_BYPASS_VECTOR_SIZE, '\x00')
+                || prefix == UByteArray(ME_ROM_BYPASS_VECTOR_SIZE, '\xFF'));
         if (hasVector == (vector > 0))
             return true;
     }

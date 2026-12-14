@@ -466,6 +466,55 @@ static bool hasMessage(const FfsParser & parser, const std::string & text)
     return false;
 }
 
+static UModelIndex findItem(const TreeModel & model, const UINT8 type, const UINT8 subtype,
+                            const UModelIndex & index);
+
+// An FPT 2.1 store behind a 16-byte FF vector, with one TEST partition at 1000h. The CRC32 covers the
+// header and entries, as the CSME 12+ EXTR images lay them out
+static std::string fpt21AfterFfVector()
+{
+    std::string fpt(0x2000, '\xFF');
+    put(fpt, 0x10, 0x54504624, 4); // $FPT
+    put(fpt, 0x14, 1, 4);
+    fpt[0x18] = 0x21; // Header version
+    fpt[0x19] = 0x10; // Entry version
+    fpt[0x1A] = 0x20; // Header length
+    fpt[0x1B] = 0;    // Flags
+    put(fpt, 0x24, 0, 4);
+    fpt.replace(0x30, 4, "TEST");
+    put(fpt, 0x34, 0xFFFFFFFF, 4);
+    put(fpt, 0x38, 0x1000, 4);
+    put(fpt, 0x3C, 0x100, 4);
+    fpt[0x30 + 31] = 0; // EntryValid
+    fpt.replace(0x1000, 16, "PARTITION DATA!!");
+    const UINT32 crc = (UINT32)crc32(0, reinterpret_cast<const Bytef*>(fpt.data() + 0x10), 0x40);
+    put(fpt, 0x24, crc, 4);
+    return fpt;
+}
+
+TEST_CASE("The brute-force search starts an FPT 2.1 store at its FF vector")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x11, EFI_FV_FILETYPE_FREEFORM, ffsSection(0x30, fpt21AfterFfVector())))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    parser.setBruteForce(true);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+
+    const UModelIndex section = findItem(model, Types::Section, 0x30, UModelIndex());
+    const UModelIndex store = findItem(model, Types::FptStore, 0xFF, UModelIndex());
+    const UModelIndex partition = findItem(model, Types::FptPartition, 0xFF, UModelIndex());
+    REQUIRE(section.isValid());
+    REQUIRE(store.isValid());
+    REQUIRE(partition.isValid());
+    const UINT32 bodyBase = model.base(section) + model.headerSize(section);
+    CHECK(model.base(store) == bodyBase);
+    CHECK(model.base(partition) == bodyBase + 0x1000);
+    CHECK(std::string(model.body(partition).constData(), 16) == "PARTITION DATA!!");
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
 TEST_CASE("The brute-force search finds a volume inside an unknown section, and only with the mode on")
 {
     // Section type 30h is unknown, so the section is a leaf the normal parse leaves alone
