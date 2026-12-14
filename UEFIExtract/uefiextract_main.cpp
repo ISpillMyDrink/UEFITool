@@ -42,6 +42,10 @@ void print_usage()
         << "         in every mode, and the report lists the items it found." << std::endl
         << "         Dumping the tree also saves its Boot Guard public keys into the .dump folder as PEM files."
         << std::endl
+        << "       UEFIExtract --diff BEFORE AFTER - parse both images and print the items added, removed, moved"
+        << std::endl
+        << "         or changed as tab-separated change, type, name, base/path and detail lines." << std::endl
+        << "         Return value is 0 when both images parse, else the error code." << std::endl
         << "       UEFIExtract imagefile ITEM_1 ... [ -o FILE_1 ... ] [ -m MODE_1 ... ] [ -t TYPE_1 ... ]"
         << std::endl
         << "                             [ -p PATTERN_1 ... ] -" << std::endl
@@ -86,6 +90,44 @@ static USTATUS writeReport(const UString & path, const std::vector<UString> & re
     return file ? U_SUCCESS : U_FILE_WRITE;
 }
 
+// Parses both images and prints their item-level differences. Stdout holds only the tab-separated lines, so a
+// caller can compare the result without filtering parser messages
+static int diffImages(const UString & beforePath, const UString & afterPath, const bool bruteForce)
+{
+    TreeModel beforeModel, afterModel;
+    FfsParser beforeParser(&beforeModel), afterParser(&afterModel);
+    beforeParser.setBruteForce(bruteForce);
+    afterParser.setBruteForce(bruteForce);
+
+    const UString paths[2] = { beforePath, afterPath };
+    FfsParser* const parsers[2] = { &beforeParser, &afterParser };
+    for (int i = 0; i < 2; i++) {
+        UByteArray buffer;
+        if (!readFileIntoBuffer(paths[i], buffer))
+            return fail(U_FILE_OPEN, usprintf("cannot read \"%s\"", paths[i].toLocal8Bit()));
+        const USTATUS result = parsers[i]->parse(buffer);
+        if (result)
+            return fail(result,
+                        usprintf("cannot parse \"%s\": %s", paths[i].toLocal8Bit(),
+                                 errorCodeToUString(result).toLocal8Bit()));
+    }
+
+    const std::vector<ImageDifference> differences = compareImages(beforeModel, afterModel);
+    for (size_t i = 0; i < differences.size(); i++) {
+        UString line = differences[i].kind
+            + UString("\t")
+            + differences[i].itemType
+            + UString("\t")
+            + differences[i].name
+            + UString("\t")
+            + differences[i].where
+            + UString("\t")
+            + differences[i].detail;
+        std::cout << static_cast<const char*>(line.toLocal8Bit()) << std::endl;
+    }
+    return 0;
+}
+
 int main(int argc, char* argv[])
 {
     initGuidDatabase("guids.csv");
@@ -96,12 +138,15 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    // The option can come anywhere after the image path, and is taken out before the other arguments are read
+    // The options can come anywhere after the program name, and are taken out before the other arguments are read
     bool bruteForce = false;
+    bool diff = false;
     std::vector<char*> args;
     for (int i = 0; i < argc; i++) {
-        if (i >= 2 && !std::strcmp(argv[i], "--brute-force"))
+        if (i >= 1 && !std::strcmp(argv[i], "--brute-force"))
             bruteForce = true;
+        else if (i >= 1 && !std::strcmp(argv[i], "--diff"))
+            diff = true;
         else
             args.push_back(argv[i]);
     }
@@ -119,6 +164,13 @@ int main(int argc, char* argv[])
             std::cout << PROGRAM_VERSION << std::endl;
             return 0;
         }
+    }
+
+    // Diff mode takes the two images instead of an image and a mode
+    if (diff) {
+        if (argc != 3)
+            return fail(U_INVALID_PARAMETER, UString("--diff needs exactly two image files"));
+        return diffImages(getAbsPath(argv[1]), getAbsPath(argv[2]), bruteForce);
     }
 
     // Check that input file exists

@@ -145,6 +145,14 @@ def tool_path(backend):
     return os.path.join(BUILDS, kind, tool)
 
 
+def built_tool(build, name):
+    """The CMake build writes UEFIExtract and UEFIFind in lower case, meson in upper case"""
+    for candidate in (os.path.join(BUILDS, build, name, name), os.path.join(BUILDS, build, name, name.lower())):
+        if os.path.exists(candidate):
+            return candidate
+    return os.path.join(BUILDS, build, name, name)
+
+
 def tool_options(backend):
     """snapshots.py options that pass the backend's tool options on to the tool"""
     return ['--tool-arg=' + o for o in BACKENDS[backend][2]]
@@ -1312,8 +1320,8 @@ def cmd_cli(a):
     finds = [('find: in a raw file', b'inner raw file', '33333333-0000-0000-0000-000000000003 FF\n'),
              ('find: in a raw section', b'packed data', '33333333-0000-0000-0000-000000000002 19\n')]
     for build in a.builds.split(','):
-        extract = os.path.join(BUILDS, build, 'UEFIExtract', 'UEFIExtract')
-        find = os.path.join(BUILDS, build, 'UEFIFind', 'UEFIFind')
+        extract = built_tool(build, 'UEFIExtract')
+        find = built_tool(build, 'UEFIFind')
         if not (os.path.exists(extract) and os.path.exists(find)):
             print('%-6s not built (harness.py build --only %s)' % (build, build))
             ok = False
@@ -1331,6 +1339,18 @@ def cmd_cli(a):
         typed = os.path.join(work, 'typed.bin')
         with open(typed, 'wb') as f:
             f.write(dump_image)
+        diff_before, diff_after = os.path.join(work, 'diff-before.bin'), os.path.join(work, 'diff-after.bin')
+        diff_guid = '33333333-0000-0000-0000-000000000001'
+        for path, tag in ((diff_before, b'old'), (diff_after, b'new')):
+            with open(path, 'wb') as f:
+                f.write(make_crafted.volume([make_crafted.ffs_file(
+                    diff_guid, 0x01, make_crafted.raw_section(tag))]))
+
+        def one_changed_line(out):
+            lines = out.splitlines()
+            return (len(lines) == 1 and lines[0].startswith('changed\tSection / Raw\tRaw section\t')
+                    and '\tsize 7h -> 7h, CRC32 ' in lines[0])
+
         cases = [('report', [extract, image, 'report'], True),
                  ('missing input', [extract, os.path.join(work, 'missing.bin')], False),
                  ('unknown mode', [extract, image, guid, '-m', 'foo'], False),
@@ -1348,6 +1368,12 @@ def cmd_cli(a):
                  ('find: unknown mode', [find, image, 'nowhere', 'list', 'AABB'], False),
                  ('find: missing pattern file', [find, image, 'file', os.path.join(work, 'none.txt')], False)]
         cases = [c + ({}, None) for c in cases]
+        cases += [('diff: changed section', [extract, '--diff', diff_before, diff_after], True, {},
+                   one_changed_line),
+                  ('diff: identical images', [extract, '--diff', diff_before, diff_before], True, {}, ''),
+                  ('diff: one image', [extract, '--diff', diff_before], False, {}, None),
+                  ('diff: missing image', [extract, '--diff', diff_before, os.path.join(work, 'none.bin')],
+                   False, {}, None)]
         for n, (name, item, mode, stype, files, pattern) in enumerate(dumps):
             out = os.path.join(work, 'typed-%d' % n)
             cases.append((name, [extract, typed, item, '-o', out, '-m', mode] + (['-t', stype] if stype else [])
@@ -1378,7 +1404,10 @@ def cmd_cli(a):
                                                 'unexpected' if data is None else 'differs'))
                 if wrong:
                     good, message = False, ', '.join(wrong)
-                if stdout is not None and r.stdout != stdout:
+                if callable(stdout):
+                    if not stdout(r.stdout):
+                        good, message = False, 'printed %r' % r.stdout
+                elif stdout is not None and r.stdout != stdout:
                     good, message = False, 'printed %r' % r.stdout
                 ok = ok and good
                 print('%-6s %-26s %-6s exit %-3d %s' % (build, name, 'ok' if good else 'FAILED', r.returncode,
