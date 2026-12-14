@@ -49,15 +49,17 @@ An edit inside a range that Boot Guard or the vendor hashes asks for confirmatio
 ## Physical and Virtual views
 
 The Structure dock has two trees. **Physical** is the opened image exactly as it is on flash: no synthetic nodes,
-and all editing happens there. **Virtual** is the rebuilt image after pending edits, plus derived flashable views
-such as the full SPI image assembled from a PFAT. It is read-only and has one root per parsed image. Its
-context menu is the Physical menu for the item's type, with everything that needs physical bytes disabled;
-**Extract** saves the virtual bytes, and for a derived root the assembled flashable image.
+and all editing happens there. **Virtual** is the rebuilt physical image after pending edits, plus derived roots
+assembled from containers such as the full SPI image of a PFAT. It is read-only and has one root per parsed
+image. Its context menu is the Physical menu for the item's type, with the editing actions that need physical
+bytes disabled; the hex views show the virtual item's bytes read-only, and **Extract** saves them, for a derived
+root the assembled flashable image.
 
-Derived roots are badged `[derived]`, rebuilt items whose bytes changed are badged `[changed]`, and **Only changes**
-hides the unchanged parts while keeping their parents. Selecting a derived root highlights its physical source
-and shows the transformation details in the Information dock. Command-line tools keep the physical view; Virtual
-is a GUI feature.
+Derived roots are assembled from a container and badged `[derived]`; rebuilt roots come from the physical image
+or its pending edits, and the items whose bytes a rebuild changed are badged `[changed]`. **Only changes** hides
+the unchanged parts while keeping their parents. Selecting a virtual root highlights its physical source or
+container and shows the transformation details in the Information dock. Command-line tools keep the physical
+view; Virtual is a GUI feature.
 
 A root item whose type the automatic detection misses can be parsed again as an Intel image, AMD image, UEFI image (FFS), GbE, ME, BIOS, EC or microcode region from **Parse image as** in its context menu. The chosen parser still validates the bytes, and a parse that finds nothing restores the automatic tree.
 
@@ -74,6 +76,7 @@ Besides UEFI capsules, Aptio capsules and Toshiba capsules, the parser recognize
 * **ME/CSME metadata** in the region info: the MFS file system state (Initialized, Configured or Unconfigured), a partition-derived family and SKU hint, the manifest TCB SVN, and the FPT and FITC versions.
 * **AMD PSP metadata** in the AMD image info: the bootloader firmware version from its `$PS1` header, the number of PSP directory entries and how many are writable.
 * **Legacy option ROMs** in Compatibility16 sections, with their declared size and PCIR vendor, device, class code and image size.
+* **PE resources** in PE32 and PE32+ sections: the fixed file and product versions and the StringFileInfo company, description, internal and original file names, copyright and product name.
 * **Dell ThinOS PKG** packages, with their 7zXZ sections decompressed to the TAR they hold, MSZIP and stored CAB files unpacked, and the PFS images inside parsed in place.
 
 Vendor executables that carry an update after their PE image are scanned for UCP, PFAT and iFlash updates, and the bytes before the update are kept as padding under a vendor-update item.
