@@ -591,66 +591,111 @@ static UString asciiField(const UINT8* data, const size_t size)
     return uFromLatin1(reinterpret_cast<const char*>(data), length);
 }
 
-// A version string in an EC image, such as V1.23 or 2.07, taken only from the first few kilobytes
-static UString ecVersion(const UByteArray & data)
+// The 16-byte ITE signature from the IT8502/IT8 datasheet and flashrom's ite_ec: six A5 bytes, an
+// eSPI/LPC host byte, flags, 85 12, the CRC or 5A5A, AA, mirror size and 55 55 at a 16-byte boundary
+static bool iteEcSignature(const UByteArray & data, const UINT32 offset)
 {
-    const UINT32 size = (UINT32)data.size() < 0x2000 ? (UINT32)data.size() : 0x2000;
-    for (UINT32 i = 0; i + 3 < size; i++) {
-        UINT32 start = i;
-        if (data[start] == 'V' || data[start] == 'v') {
-            if (start + 1 >= size || data[start + 1] < '0' || data[start + 1] > '9')
-                continue;
-            start++;
-        }
-        else if (data[start] < '0' || data[start] > '9')
-            continue;
-
-        UINT32 end = start;
-        bool dot = false;
-        while (end < size && end - start < 12 && ((data[end] >= '0' && data[end] <= '9') || data[end] == '.')) {
-            dot = dot || data[end] == '.';
-            end++;
-        }
-        if (dot && end - start >= 3)
-            return uFromLatin1(data.constData() + start, end - start);
-    }
-    return UString();
+    if ((UINT64)offset + 16 > (UINT64)data.size())
+        return false;
+    const UINT8* p = reinterpret_cast<const UINT8*>(data.constData()) + offset;
+    for (int i = 0; i < 6; i++)
+        if (p[i] != 0xA5)
+            return false;
+    return (p[6] == 0xA4 || p[6] == 0xA5)
+        && p[8] == 0x85
+        && p[9] == 0x12
+        && p[10] == 0x5A
+        && p[11] == 0x5A
+        && p[12] == 0xAA
+        && p[14] == 0x55
+        && p[15] == 0x55;
 }
 
-// The EC vendors whose firmware carries a recognisable marker: ITE starts with A5A5, ENE uses its name, and
-// Microchip images carry MCHP or the vendor name
+static UINT32 findIteEcSignature(const UByteArray & data)
+{
+    const UINT32 limit = (UINT32)data.size() < 0x10000 ? (UINT32)data.size() : 0x10000;
+    for (UINT32 block = 0; block + 0x100 <= limit; block += 0x1000)
+        for (UINT32 offset = block; offset + 16 <= block + 0x100; offset += 0x10)
+            if (iteEcSignature(data, offset))
+                return offset;
+    return UINT32_MAX;
+}
+
+// The ENE KB9012 interrupt vector table, as kb9012_image.py checks it: a reset LJMP and the fixed vectors
+static bool eneKb9012Image(const UByteArray & data, const UINT32 offset)
+{
+    if ((UINT64)offset + 0x2C > (UINT64)data.size())
+        return false;
+    const UINT8* p = reinterpret_cast<const UINT8*>(data.constData()) + offset;
+    return p[0x00] == 0x02
+        && p[0x0B] == 0x02
+        && p[0x13] == 0xE0
+        && p[0x1B] == 0xEF
+        && p[0x23] == 0xD3
+        && p[0x2B] == 0x37;
+}
+
+static UINT32 findEneKb9012Image(const UByteArray & data)
+{
+    const UINT32 limit = (UINT32)data.size() < 0x1000 ? (UINT32)data.size() : 0x1000;
+    for (UINT32 offset = 0; offset + 0x2C <= limit; offset += 0x10)
+        if (eneKb9012Image(data, offset))
+            return offset;
+    return UINT32_MAX;
+}
+
+// A Microchip MEC image starts, or has its header, with PHCM per chromiumos chip/mchp/util/pack_ec.py
+static UINT32 findMicrochipMecImage(const UByteArray & data)
+{
+    const UByteArray tag("PHCM\0", 5);
+    int position = data.indexOf(tag);
+    return position >= 0 && position < 0x1000 ? (UINT32)position : UINT32_MAX;
+}
+
+// An EC image version string is written as " VER:" by the EC firmware tools, and the project as " PRJ:"
+static UString ecTaggedText(const UByteArray & data, const char* tag)
+{
+    const UByteArray marker(tag, 5);
+    const int found = data.indexOf(marker);
+    if (found < 0)
+        return UString();
+    UINT32 position = (UINT32)found + 5;
+    std::string text;
+    while (position < (UINT32)data.size() && text.size() < 32) {
+        const UINT8 c = (UINT8)data[position++];
+        if (c < 0x20 || c >= 0x7F || c == '$')
+            break;
+        text += (char)c;
+    }
+    while (!text.empty() && text[text.size() - 1] == ' ')
+        text.resize(text.size() - 1);
+    return UString(text.c_str());
+}
+
 static UString ecFirmwareVendor(const UByteArray & data)
 {
-    const UINT32 size = (UINT32)data.size();
-    if (size >= 2 && (UINT8)data[0] == 0xA5 && (UINT8)data[1] == 0xA5)
+    if (findIteEcSignature(data) != UINT32_MAX)
         return UString("ITE");
-    const UINT32 limit = size < 0x2000 ? size : 0x2000;
-    std::string ascii;
-    for (UINT32 i = 0; i < limit; i++) {
-        const UINT8 c = (UINT8)data[i];
-        ascii += (c >= 0x20 && c < 0x7F) ? (char)c : ' ';
-    }
-    const UByteArray utf16Ene("E\0N\0E\0", 6);
-    if (ascii.find("ENE") != std::string::npos
-        || ascii.find("ene") != std::string::npos
-        || data.indexOf(utf16Ene) >= 0)
+    if (findEneKb9012Image(data) != UINT32_MAX)
         return UString("ENE");
-    if (ascii.find("MCHP") != std::string::npos
-        || ascii.find("Microchip") != std::string::npos
-        || ascii.find("MICROCHIP") != std::string::npos)
+    if (findMicrochipMecImage(data) != UINT32_MAX)
         return UString("Microchip");
     return UString();
 }
 
-// The lines an EC image reports, and whether the bytes are recognisable at all. The EC region of an Intel
-// descriptor is always EC firmware, while a padding block only gets renamed when a vendor marker is present
 static bool ecFirmwareInfo(const UByteArray & data, UString & vendor, UString & version, UString & info)
 {
     vendor = ecFirmwareVendor(data);
-    version = vendor.isEmpty() ? UString() : ecVersion(data);
+    // The project and version tags are the ones flashrom's ITE EC tools use; the ENE and MCHP headers have no
+    // verified version string in the image
+    const bool ite = vendor == UString("ITE");
+    const UString project = ite ? ecTaggedText(data, " PRJ:") : UString();
+    version = ite ? ecTaggedText(data, " VER:") : UString();
     info = usprintf("Size: %Xh (%u)", (UINT32)data.size(), (UINT32)data.size());
     if (!vendor.isEmpty())
         info += UString("\nVendor: ") + vendor;
+    if (!project.isEmpty())
+        info += UString("\nProject: ") + project;
     if (!version.isEmpty())
         info += UString("\nVersion: ") + version;
     return !vendor.isEmpty();

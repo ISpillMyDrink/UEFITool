@@ -1554,8 +1554,19 @@ TEST_CASE("EC firmware is detected in a region and in BIOS padding")
 
     std::string iteImage = intelImageWithEcRegion();
     std::string iteData(0x1000, '\xFF');
-    iteData.replace(0, 4, "\xA5\xA5\xA5\xA5");
-    iteData.replace(4, 12, "ITE EC V1.23");
+    std::string iteSignature(16, '\0');
+    for (int i = 0; i < 6; i++)
+        iteSignature[i] = (char)0xA5;
+    iteSignature[6] = (char)0xA4;
+    iteSignature[8] = (char)0x85;
+    iteSignature[9] = (char)0x12;
+    iteSignature[10] = (char)0x5A;
+    iteSignature[11] = (char)0x5A;
+    iteSignature[12] = (char)0xAA;
+    iteSignature[14] = (char)0x55;
+    iteSignature[15] = (char)0x55;
+    iteData.replace(0x40, 16, iteSignature);
+    iteData.replace(0x80, 24, " PRJ:PROJECTX$ VER:1.23$");
     iteImage.replace(0x2000, 0x1000, iteData);
     TreeModel iteModel;
     FfsParser iteParser(&iteModel);
@@ -1566,22 +1577,33 @@ TEST_CASE("EC firmware is detected in a region and in BIOS padding")
     CHECK(str(iteModel.info(iteEc)).find("Vendor: ITE") != std::string::npos);
     CHECK(str(iteModel.info(iteEc)).find("Version: 1.23") != std::string::npos);
 
-    // ENE and Microchip firmware in the first BIOS padding is labelled there
+    // ENE KB9012 and Microchip MEC firmware in the first BIOS padding is labelled there
     const std::string volume = ffsVolume(std::vector<std::string>(
         1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
-    for (int variant = 0; variant < 2; variant++) {
-        std::string padding(0x100, '\xFF');
-        const std::string marker = variant == 0 ? "ENE Technology Inc V2.07" : "MCHP EC V3.10";
-        padding.replace(0, marker.size(), marker);
-        TreeModel model;
-        FfsParser parser(&model);
-        REQUIRE(parser.parse(toBytes(padding + volume)) == U_SUCCESS);
-        const UModelIndex ecPadding = findItem(model, Types::Padding, 0xFF);
-        REQUIRE(ecPadding.isValid());
-        CHECK(model.name(ecPadding) == (variant == 0 ? "ENE EC firmware" : "Microchip EC firmware"));
-        CHECK(str(model.info(ecPadding)).find(variant == 0 ? "Version: 2.07" : "Version: 3.10")
-              != std::string::npos);
-    }
+    std::string ene(0x20000, '\xFF'); // the fixed KB9012 image size, with an empty last page
+    ene[0x00] = 0x02;
+    ene[0x0B] = 0x02;
+    ene[0x13] = (char)0xE0;
+    ene[0x1B] = (char)0xEF;
+    ene[0x23] = (char)0xD3;
+    ene[0x2B] = 0x37;
+    TreeModel eneModel;
+    FfsParser eneParser(&eneModel);
+    REQUIRE(eneParser.parse(toBytes(ene + volume)) == U_SUCCESS);
+    const UModelIndex enePadding = findItem(eneModel, Types::Padding, 0xFF);
+    REQUIRE(enePadding.isValid());
+    CHECK(eneModel.name(enePadding) == "ENE EC firmware");
+    CHECK(str(eneModel.info(enePadding)).find("Vendor: ENE") != std::string::npos);
+
+    std::string mec(0x100, '\xFF');
+    mec.replace(0, 5, std::string("PHCM\0", 5));
+    TreeModel mecModel;
+    FfsParser mecParser(&mecModel);
+    REQUIRE(mecParser.parse(toBytes(mec + volume)) == U_SUCCESS);
+    const UModelIndex mecPadding = findItem(mecModel, Types::Padding, 0xFF);
+    REQUIRE(mecPadding.isValid());
+    CHECK(mecModel.name(mecPadding) == "Microchip EC firmware");
+    CHECK(str(mecModel.info(mecPadding)).find("Vendor: Microchip") != std::string::npos);
 }
 
 TEST_CASE("Comparing two images lists changed, moved, added and removed items")

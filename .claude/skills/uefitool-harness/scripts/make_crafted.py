@@ -683,19 +683,24 @@ def intel_descriptor_16k_ese_and_fdv():
 
 
 def ec_ite_region_and_ene_padding():
-    """An Intel v2 descriptor with an ITE EC region and a BIOS region whose first padding carries an ENE EC
-    image with a version string. The EC region and the padding both have to be labelled as EC firmware."""
-    b = bytearray(b'\xff' * 0x3000)
-    b[0:0x1000] = descriptor({1: (1, 1), 8: (2, 2)}, v2=True)
-    ec = bytearray(b'\xff' * 0x1000)
-    ec[0:4] = b'\xA5' * 4
-    ec[4:16] = b'ITE EC V1.23'
-    b[0x2000:0x3000] = ec
-    padding = bytearray(b'\xff' * 0x800)
-    marker = b'ENE Technology Inc V2.07'
-    padding[:len(marker)] = marker
-    b[0x1000:0x1800] = padding
-    b[0x1800:0x2000] = volume([], 0x800)
+    """An Intel v2 descriptor with an ITE EC region and a BIOS region whose first padding carries an ENE KB9012
+    image. The ITE 16-byte eSPI signature sits at 40h, as the IT8 datasheet and flashrom's ite_ec expect, and the
+    ENE image has the 8051 vector table and an empty last page that kb9012_image.py checks."""
+    b = bytearray(b'\xff' * 0x24000)
+    b[0:0x1000] = descriptor({1: (1, 0x21), 8: (0x23, 0x23)}, v2=True)
+    ite = bytearray(b'\xff' * 0x1000)
+    ite[0x40:0x50] = (b'\xA5' * 6 + b'\xA4\x00\x85\x12\x5A\x5A\xAA\x00\x55\x55')
+    ite[0x80:0x98] = b' PRJ:PROJECTX$ VER:1.23$'
+    b[0x23000:0x24000] = ite
+    ene = bytearray(b'\xff' * 0x20000)
+    ene[0x00] = 0x02
+    ene[0x0B] = 0x02
+    ene[0x13] = 0xE0
+    ene[0x1B] = 0xEF
+    ene[0x23] = 0xD3
+    ene[0x2B] = 0x37
+    b[0x1000:0x21000] = ene
+    b[0x21000:0x22000] = volume([], 0x1000)
     return bytes(b)
 
 
@@ -703,8 +708,7 @@ def ec_microchip_bios_padding():
     """A UEFI image whose first raw-area padding carries a Microchip EC firmware marker and a version, so the
     padding is named as EC firmware instead of Non-UEFI data."""
     padding = bytearray(b'\xff' * 0x100)
-    marker = b'MCHP EC V3.10'
-    padding[:len(marker)] = marker
+    padding[0:5] = b'PHCM\0'
     return bytes(padding) + volume([], 0x800)
 
 
