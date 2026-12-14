@@ -189,8 +189,10 @@ static void repairGbeNvm(UByteArray & data)
     const UINT32 bankCount = bankSize >= GBE_NVM_BANK_SIZE ? 2 : 1;
     UINT32 active = 0;
     for (UINT32 bank = 0; bank < bankCount; bank++) {
-        if (gbeBankSum(data, bank * bankSize) == GBE_NVM_CHECKSUM)
+        if (gbeBankSum(data, bank * bankSize) == GBE_NVM_CHECKSUM) {
             active = bank;
+            break;
+        }
     }
 
     // Both halves then carry the same MAC and bank identity, as a replacement GbE should
