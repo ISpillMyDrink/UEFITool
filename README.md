@@ -73,6 +73,7 @@ Besides UEFI capsules, Aptio capsules and Toshiba capsules, the parser recognize
 * **EC firmware** in an Intel descriptor EC region or in the first BIOS padding, labelled with its ITE A5A5, ENE or Microchip marker and its version and size.
 * **ME/CSME metadata** in the region info: the MFS file system state (Initialized, Configured or Unconfigured), a partition-derived family and SKU hint, the manifest TCB SVN, and the FPT and FITC versions.
 * **AMD PSP metadata** in the AMD image info: the bootloader firmware version from its `$PS1` header, the number of PSP directory entries and how many are writable.
+* **Legacy option ROMs** in Compatibility16 sections, with their declared size and PCIR vendor, device, class code and image size.
 * **Dell ThinOS PKG** packages, with their 7zXZ sections decompressed to the TAR they hold, MSZIP and stored CAB files unpacked, and the PFS images inside parsed in place.
 
 Vendor executables that carry an update after their PE image are scanned for UCP, PFAT and iFlash updates, and the bytes before the update are kept as padding under a vendor-update item.
