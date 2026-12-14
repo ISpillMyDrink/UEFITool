@@ -70,6 +70,7 @@ Besides UEFI capsules, Aptio capsules and Toshiba capsules, the parser recognize
 * **AMI UCP** (`@UAF`/`@HPU`) utility update files, with their modules, compressed modules decompressed into the tree, and nested UCP, PFAT and Insyde updates parsed in place.
 * **Phoenix TDK packer** (`$PACK`) executables, with their files, LZMA-compressed firmware decompressed into the tree, and `.cap` firmware parsed as capsules.
 * **Dell PFS** updates, with their zlib sections decompressed, PFS volumes, entries, file names, versions and metadata parsed, and nested PFS volumes and firmware images parsed in place.
+* **EC firmware** in an Intel descriptor EC region or in the first BIOS padding, labelled with its ITE A5A5, ENE or Microchip marker and its version and size.
 * **Dell ThinOS PKG** packages, with their 7zXZ sections decompressed to the TAR they hold, MSZIP and stored CAB files unpacked, and the PFS images inside parsed in place.
 
 Vendor executables that carry an update after their PE image are scanned for UCP, PFAT and iFlash updates, and the bytes before the update are kept as padding under a vendor-update item.
