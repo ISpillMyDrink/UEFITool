@@ -1152,15 +1152,10 @@ void UEFITool::refreshVirtualView()
             details = UString("Source: physical image");
         }
 
-        const UString stateText = derived ? UString("derived view")
-            : changed                     ? UString("changed by rebuild")
-                                          : UString("rebuilt, unchanged");
+        const UString stateText = derived ? UString("derived root")
+            : changed                     ? UString("rebuilt root, changed")
+                                          : UString("rebuilt root, unchanged");
         virtualModel->setText(root, stateText);
-        UString info = virtualModel->info(root);
-        if (!info.isEmpty())
-            info += UString("\n\n");
-        info += details + UString("\nRead-only virtual view. Use Extract image to save the result.");
-        virtualModel->setInfo(root, info);
 
         VirtualSource entry;
         entry.virtualRoot = QPersistentModelIndex(root);
@@ -1204,8 +1199,8 @@ void UEFITool::populateVirtualUi(const QModelIndex & current)
         if (!info.isEmpty())
             info += UString("\n\n");
         info += entry->details;
-        info += UString("\nRead-only virtual view. Exact source highlighting is available for the derived root;"
-                        " items inside it show the root source.");
+        info += UString("\nRead-only virtual view. Extract saves the selected item. Exact source highlighting"
+                        " is available for the virtual root, and items inside it show the root source.");
     }
     ui->infoEdit->setPlainText(info);
 
