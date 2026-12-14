@@ -36,6 +36,7 @@ The new engine can rebuild an image in the tree after items were replaced or rem
 * **Patch bytes** in the full or body hex view of a volume, file, section or region, and apply the patch through the same parser the builder uses.
 * **Rebuild** marks an item and its parents for reconstruction without changing anything else.
 * **Save modified image** writes the rebuilt image to a file, recalculating file and volume checksums and recompressing LZMA and Tiano compressed sections. The result is parsed again and checked before it is written: parser status, tree invariants and item count must hold, and the protected ranges and Boot Guard structures are compared with the opened image.
+* **File > Identity information** decodes the MSDM Windows product key, SMBIOS BIOS/system/baseboard/chassis/OEM fields and the GbE MAC, with their image offsets and source items, and copies one value or the whole table.
 
 The image keeps its size, as flash images must. Replacing with larger data is possible when the free space of the volume has room for it. Sections compressed with Brotli can't be rebuilt.
 
