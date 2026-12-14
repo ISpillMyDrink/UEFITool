@@ -591,6 +591,90 @@ static UString asciiField(const UINT8* data, const size_t size)
     return uFromLatin1(reinterpret_cast<const char*>(data), length);
 }
 
+// A version string in an EC image, such as V1.23 or 2.07, taken only from the first few kilobytes
+static UString ecVersion(const UByteArray & data)
+{
+    const UINT32 size = (UINT32)data.size() < 0x2000 ? (UINT32)data.size() : 0x2000;
+    for (UINT32 i = 0; i + 3 < size; i++) {
+        UINT32 start = i;
+        if (data[start] == 'V' || data[start] == 'v') {
+            if (start + 1 >= size || data[start + 1] < '0' || data[start + 1] > '9')
+                continue;
+            start++;
+        }
+        else if (data[start] < '0' || data[start] > '9')
+            continue;
+
+        UINT32 end = start;
+        bool dot = false;
+        while (end < size && end - start < 12 && ((data[end] >= '0' && data[end] <= '9') || data[end] == '.')) {
+            dot = dot || data[end] == '.';
+            end++;
+        }
+        if (dot && end - start >= 3)
+            return uFromLatin1(data.constData() + start, end - start);
+    }
+    return UString();
+}
+
+// The EC vendors whose firmware carries a recognisable marker: ITE starts with A5A5, ENE uses its name, and
+// Microchip images carry MCHP or the vendor name
+static UString ecFirmwareVendor(const UByteArray & data)
+{
+    const UINT32 size = (UINT32)data.size();
+    if (size >= 2 && (UINT8)data[0] == 0xA5 && (UINT8)data[1] == 0xA5)
+        return UString("ITE");
+    const UINT32 limit = size < 0x2000 ? size : 0x2000;
+    std::string ascii;
+    for (UINT32 i = 0; i < limit; i++) {
+        const UINT8 c = (UINT8)data[i];
+        ascii += (c >= 0x20 && c < 0x7F) ? (char)c : ' ';
+    }
+    const UByteArray utf16Ene("E\0N\0E\0", 6);
+    if (ascii.find("ENE") != std::string::npos
+        || ascii.find("ene") != std::string::npos
+        || data.indexOf(utf16Ene) >= 0)
+        return UString("ENE");
+    if (ascii.find("MCHP") != std::string::npos
+        || ascii.find("Microchip") != std::string::npos
+        || ascii.find("MICROCHIP") != std::string::npos)
+        return UString("Microchip");
+    return UString();
+}
+
+// The lines an EC image reports, and whether the bytes are recognisable at all. The EC region of an Intel
+// descriptor is always EC firmware, while a padding block only gets renamed when a vendor marker is present
+static bool ecFirmwareInfo(const UByteArray & data, UString & vendor, UString & version, UString & info)
+{
+    vendor = ecFirmwareVendor(data);
+    version = vendor.isEmpty() ? UString() : ecVersion(data);
+    info = usprintf("Size: %Xh (%u)", (UINT32)data.size(), (UINT32)data.size());
+    if (!vendor.isEmpty())
+        info += UString("\nVendor: ") + vendor;
+    if (!version.isEmpty())
+        info += UString("\nVersion: ") + version;
+    return !vendor.isEmpty();
+}
+
+// A BIOS padding block that carries a known EC vendor marker is EC firmware, not free space
+static bool labelEcPadding(TreeModel* model, const UModelIndex & index)
+{
+    if (!model || !index.isValid())
+        return false;
+    const UByteArray data = model->body(index);
+    UString vendor, version, info;
+    if (!ecFirmwareInfo(data, vendor, version, info))
+        return false;
+
+    model->setName(index, vendor + UString(" EC firmware"));
+    model->addInfoLine(index, UString("Type: EC firmware"));
+    model->addInfoLine(index, UString("Vendor: ") + vendor);
+    if (!version.isEmpty())
+        model->addInfoLine(index, UString("Version: ") + version);
+    model->addInfoLine(index, usprintf("Size: %Xh (%u)", (UINT32)data.size(), (UINT32)data.size()));
+    return true;
+}
+
 // iFlash pads a tag to its eight bytes with underscores, sometimes on both sides, so _BIOSIMG and BIOSIMG are
 // the same image kind
 static UString trimTagPadding(UString tag)
@@ -3814,6 +3898,13 @@ USTATUS FfsParser::parseGenericRegion(const UINT8 subtype, const UByteArray & re
         // Further parsing not needed
         info = usprintf("State: empty (%02Xh)", (UINT8)c);
     }
+    else if (subtype == Subtypes::EcRegion) {
+        // An EC region is EC firmware even when its vendor marker isn't one this tool knows
+        UString vendor, version, ecInfo;
+        (void)ecFirmwareInfo(region, vendor, version, ecInfo);
+        name = vendor.isEmpty() ? UString("EC firmware") : vendor + UString(" EC firmware");
+        info = ecInfo;
+    }
 
     // Add tree item
     index = model->addItem(localOffset, Types::Region, subtype, name, UString(), info, UByteArray(), region,
@@ -3899,7 +3990,8 @@ USTATUS FfsParser::parseRawArea(const UModelIndex & index, const UINT32 areaOffs
     if (prevItemOffset > 0) {
         UByteArray padding = data.left(prevItemOffset);
         // Add tree item
-        addPadding(model, headerSize, padding, index);
+        UModelIndex paddingIndex = addPadding(model, headerSize, padding, index);
+        labelEcPadding(model, paddingIndex);
     }
 
     // Search for and parse all items
@@ -3916,7 +4008,8 @@ USTATUS FfsParser::parseRawArea(const UModelIndex & index, const UINT32 areaOffs
             UByteArray padding = data.mid(paddingOffset, paddingSize);
 
             // Add tree item
-            addPadding(model, headerSize + paddingOffset, padding, index);
+            UModelIndex paddingIndex = addPadding(model, headerSize + paddingOffset, padding, index);
+            labelEcPadding(model, paddingIndex);
         }
 
         // Check that item is fully present in input. A volume cut short in its free space is parsed as far as
@@ -5700,8 +5793,10 @@ USTATUS FfsParser::parsePadFileBody(const UModelIndex & index)
         // Show message
         msg(usprintf("%s: non-UEFI data found in padding file", __FUNCTION__), dataIndex);
 
-        // Rename the file
-        model->setName(index, UString("Non-empty padding file"));
+        // Rename the file, and say when the data is a known EC firmware image
+        model->setName(index,
+                       labelEcPadding(model, dataIndex) ? UString("EC firmware padding file")
+                                                        : UString("Non-empty padding file"));
 
         // Do not parse contents
         return U_SUCCESS;

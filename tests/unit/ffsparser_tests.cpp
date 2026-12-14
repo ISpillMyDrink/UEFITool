@@ -1536,6 +1536,54 @@ TEST_CASE("A raw section holding several ACPI definition blocks parses all of th
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
+TEST_CASE("EC firmware is detected in a region and in BIOS padding")
+{
+    // The descriptor's EC region is EC firmware even without a known marker, and not an empty region
+    std::string plain = intelImageWithEcRegion();
+    std::string plainEcData(0x1000, '\x5A');
+    plainEcData[0] = '\0';
+    plain.replace(0x2000, 0x1000, plainEcData);
+    const UByteArray plainImage = toBytes(plain);
+    TreeModel plainModel;
+    FfsParser plainParser(&plainModel);
+    REQUIRE(plainParser.parse(plainImage) == U_SUCCESS);
+    const UModelIndex plainEc = findItem(plainModel, Types::Region, Subtypes::EcRegion);
+    REQUIRE(plainEc.isValid());
+    CHECK(plainModel.name(plainEc) == "EC firmware");
+    CHECK(str(plainModel.info(plainEc)).find("Size: 1000h") != std::string::npos);
+
+    std::string iteImage = intelImageWithEcRegion();
+    std::string iteData(0x1000, '\xFF');
+    iteData.replace(0, 4, "\xA5\xA5\xA5\xA5");
+    iteData.replace(4, 12, "ITE EC V1.23");
+    iteImage.replace(0x2000, 0x1000, iteData);
+    TreeModel iteModel;
+    FfsParser iteParser(&iteModel);
+    REQUIRE(iteParser.parse(toBytes(iteImage)) == U_SUCCESS);
+    const UModelIndex iteEc = findItem(iteModel, Types::Region, Subtypes::EcRegion);
+    REQUIRE(iteEc.isValid());
+    CHECK(iteModel.name(iteEc) == "ITE EC firmware");
+    CHECK(str(iteModel.info(iteEc)).find("Vendor: ITE") != std::string::npos);
+    CHECK(str(iteModel.info(iteEc)).find("Version: 1.23") != std::string::npos);
+
+    // ENE and Microchip firmware in the first BIOS padding is labelled there
+    const std::string volume = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    for (int variant = 0; variant < 2; variant++) {
+        std::string padding(0x100, '\xFF');
+        const std::string marker = variant == 0 ? "ENE Technology Inc V2.07" : "MCHP EC V3.10";
+        padding.replace(0, marker.size(), marker);
+        TreeModel model;
+        FfsParser parser(&model);
+        REQUIRE(parser.parse(toBytes(padding + volume)) == U_SUCCESS);
+        const UModelIndex ecPadding = findItem(model, Types::Padding, 0xFF);
+        REQUIRE(ecPadding.isValid());
+        CHECK(model.name(ecPadding) == (variant == 0 ? "ENE EC firmware" : "Microchip EC firmware"));
+        CHECK(str(model.info(ecPadding)).find(variant == 0 ? "Version: 2.07" : "Version: 3.10")
+              != std::string::npos);
+    }
+}
+
 TEST_CASE("Comparing two images lists changed, moved, added and removed items")
 {
     const UByteArray left = toBytes(ffsVolume(std::vector<std::string>(

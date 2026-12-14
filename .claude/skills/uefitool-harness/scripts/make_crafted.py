@@ -682,6 +682,32 @@ def intel_descriptor_16k_ese_and_fdv():
     return bytes(b)
 
 
+def ec_ite_region_and_ene_padding():
+    """An Intel v2 descriptor with an ITE EC region and a BIOS region whose first padding carries an ENE EC
+    image with a version string. The EC region and the padding both have to be labelled as EC firmware."""
+    b = bytearray(b'\xff' * 0x3000)
+    b[0:0x1000] = descriptor({1: (1, 1), 8: (2, 2)}, v2=True)
+    ec = bytearray(b'\xff' * 0x1000)
+    ec[0:4] = b'\xA5' * 4
+    ec[4:16] = b'ITE EC V1.23'
+    b[0x2000:0x3000] = ec
+    padding = bytearray(b'\xff' * 0x800)
+    marker = b'ENE Technology Inc V2.07'
+    padding[:len(marker)] = marker
+    b[0x1000:0x1800] = padding
+    b[0x1800:0x2000] = volume([], 0x800)
+    return bytes(b)
+
+
+def ec_microchip_bios_padding():
+    """A UEFI image whose first raw-area padding carries a Microchip EC firmware marker and a version, so the
+    padding is named as EC firmware instead of Non-UEFI data."""
+    padding = bytearray(b'\xff' * 0x100)
+    marker = b'MCHP EC V3.10'
+    padding[:len(marker)] = marker
+    return bytes(padding) + volume([], 0x800)
+
+
 def intel_descriptor_v2_every_region():
     """A v2 descriptor with every region in blocks 1 to 14 and the PTT region after a zero-filled block, and
     a VSCC table with a known and an unknown flash chip."""
@@ -944,6 +970,8 @@ def builders(corpus):
         'crafted-nvram-store-failures.bin': nvram_store_failures,
         'crafted-nvram-fdc-vss2-copied-size.bin': nvram_fdc_vss2_copied_size,
         'crafted-intel-region-limit-below-base.bin': intel_region_limit_below_base,
+        'crafted-ec-ite-region-and-ene-padding.bin': ec_ite_region_and_ene_padding,
+        'crafted-ec-microchip-bios-padding.bin': ec_microchip_bios_padding,
         'crafted-intel-descriptor-v2-every-region.bin': intel_descriptor_v2_every_region,
         'crafted-intel-descriptor-backup-differs.bin': intel_descriptor_backup_differs,
         'crafted-intel-descriptor-16k-ese-and-fdv.bin': intel_descriptor_16k_ese_and_fdv,
