@@ -163,6 +163,7 @@ private slots:
     void exportDiscoveredKeys();
 
     void generateReport();
+    void variableEditor();
     void showIdentityInfo();
     void compareWithImage();
 

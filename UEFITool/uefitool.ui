@@ -567,6 +567,8 @@
      <addaction name="actionReplace"/>
      <addaction name="actionReplaceBody"/>
     </widget>
+    <addaction name="actionVariableEditor"/>
+    <addaction name="separator"/>
     <addaction name="actionGoToBase"/>
     <addaction name="actionGoToAddress"/>
     <addaction name="separator"/>
@@ -962,6 +964,20 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Alt+R</string>
+   </property>
+  </action>
+  <action name="actionVariableEditor">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>UEFI settin&amp;gs...</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+V</string>
+   </property>
+   <property name="toolTip">
+    <string>Show setup questions, their visibility and the NVRAM variables that hold their values</string>
    </property>
   </action>
   <action name="actionTransplantBlock">

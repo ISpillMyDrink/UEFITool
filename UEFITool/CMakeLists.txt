@@ -24,6 +24,9 @@ SET(PROJECT_HEADERS
  gotobasedialog.h
  gotoaddressdialog.h
  repairguide.h
+ variableeditordialog.h
+ ../common/hiiparser.h
+ ../common/nvrameditor.h
 )
 
 SET(PROJECT_SOURCES
@@ -37,11 +40,14 @@ SET(PROJECT_SOURCES
  hexlineedit.cpp
  ffsfinder.cpp
  hexspinbox.cpp
+ variableeditordialog.cpp
  ../common/fitparser.cpp
  ../common/guiddatabase.cpp
  ../common/keydatabase.cpp
  ../common/nvram.cpp
  ../common/nvramparser.cpp
+ ../common/hiiparser.cpp
+ ../common/nvrameditor.cpp
  ../common/meparser.cpp
  ../common/ffsops.cpp
  ../common/types.cpp

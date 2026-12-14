@@ -15,6 +15,7 @@
 #include "uefitool.h"
 #include "ui_uefitool.h"
 #include "repairguide.h"
+#include "variableeditordialog.h"
 
 #include "../common/zlib/zlib.h"
 #include "../common/digest/sha1.h"
@@ -533,6 +534,7 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionSaveImageFile, SIGNAL(triggered()), this, SLOT(saveImageFile()));
     connect(ui->actionVerifyImage, SIGNAL(triggered()), this, SLOT(verifyImage()));
     connect(ui->actionSearch, SIGNAL(triggered()), this, SLOT(search()));
+    connect(ui->actionVariableEditor, SIGNAL(triggered()), this, SLOT(variableEditor()));
     connect(ui->actionHexView, SIGNAL(triggered()), this, SLOT(hexView()));
     connect(ui->actionBodyHexView, SIGNAL(triggered()), this, SLOT(bodyHexView()));
     connect(ui->actionUncompressedHexView, SIGNAL(triggered()), this, SLOT(uncompressedHexView()));
@@ -703,6 +705,7 @@ void UEFITool::init()
 
     // Disable menus
     ui->actionSearch->setEnabled(false);
+    ui->actionVariableEditor->setEnabled(false);
     ui->actionBruteForce->setEnabled(false);
     ui->actionSaveImageFile->setEnabled(false);
     ui->actionVerifyImage->setEnabled(false);
@@ -2821,6 +2824,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
 
     // Enable search
     ui->actionSearch->setEnabled(true);
+    ui->actionVariableEditor->setEnabled(true);
     ui->actionSaveImageFile->setEnabled(true);
     ui->actionVerifyImage->setEnabled(true);
     scheduleVirtualRefresh();
@@ -3598,6 +3602,20 @@ void UEFITool::exportDiscoveredKeys()
                                                 tr("PEM files (*.pem);;All files (*)"));
     if (!path.isEmpty() && keyDatabaseExportToFile(path, keys) != U_SUCCESS)
         QMessageBox::critical(this, tr("Export failed"), tr("Can't write %1").arg(path), QMessageBox::Ok);
+}
+
+void UEFITool::variableEditor()
+{
+    if (!model || !ffsOps)
+        return;
+
+    VariableEditorDialog dialog(model, ffsOps, this);
+    dialog.exec();
+    if (dialog.hasChanges()) {
+        imageEdited = true;
+        updateWindowTitle();
+        scheduleVirtualRefresh();
+    }
 }
 
 void UEFITool::generateReport()

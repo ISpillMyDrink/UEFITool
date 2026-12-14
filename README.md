@@ -46,6 +46,21 @@ An edit inside a range that Boot Guard or the vendor hashes asks for confirmatio
 
 **File > Verify image** runs the same checks on the current edits without writing a file. The title shows a star while edits are unsaved, closing the window offers to save, discard or cancel, and the status bar counts the image's regions, volumes, files and edits.
 
+## UEFI variables and setup visibility
+
+**Action → UEFI settings...** parses the HII forms packages of the PE32 setup modules and lists every setup
+form, question and menu reference next to its live NVRAM value and the `SuppressIf`, `GrayOutIf` or
+`DisableIf` scope that controls it. The current value is read from the same varstore the setup browser uses,
+so a hidden item says why it is hidden and which question value would reveal it. A `SuppressIf True` entry is
+reported as unconditionally hidden; changing it needs the setup module, not a variable. For a conditional
+scope the details panel names the first single variable change that would reveal the item.
+
+The value editor handles OneOf, CheckBox and fixed-size Numeric questions. It writes the new value into every
+live copy of the variable, leaves the default (`StdDefaults`) copies alone unless **Also update default copies**
+is checked, and refuses authenticated variables and length changes. The image is marked as edited, so the usual
+**Save image file** path writes the result. This path does not change the measured firmware code and is the one
+to use when Boot Guard prevents flashing a modified setup module.
+
 ## Physical and Virtual views
 
 The Structure dock has two trees. **Physical** is the opened image exactly as it is on flash: no synthetic nodes,

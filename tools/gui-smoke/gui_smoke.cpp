@@ -16,17 +16,20 @@ int main(int argc, char** argv)
 
     bool helpAction = false;
     bool itemAction = false;
+    bool variableAction = false;
     for (QAction* action : tool.findChildren<QAction*>()) {
         if (action->text() == "UEFI Repair Guide")
             helpAction = true;
         if (action->text() == "Repair Guide for Selected Item")
             itemAction = true;
+        if (action->objectName() == "actionVariableEditor")
+            variableAction = true;
     }
 
     RepairGuideDialog dialog(NULL);
     dialog.showTopic("bootguard");
 
-    std::printf("help action: %s, context action: %s\n", helpAction ? "yes" : "no",
-                itemAction ? "yes" : "no");
-    return helpAction && itemAction ? 0 : 1;
+    std::printf("help action: %s, context action: %s, variable action: %s\n", helpAction ? "yes" : "no",
+                itemAction ? "yes" : "no", variableAction ? "yes" : "no");
+    return helpAction && itemAction && variableAction ? 0 : 1;
 }

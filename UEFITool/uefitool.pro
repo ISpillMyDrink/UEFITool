@@ -22,6 +22,9 @@ HEADERS += uefitool.h \
  gotobasedialog.h \
  gotoaddressdialog.h \
  repairguide.h \
+ variableeditordialog.h \
+ ../common/hiiparser.h \
+ ../common/nvrameditor.h \
  hexlineedit.h \
  ffsfinder.h \
  hexspinbox.h \
@@ -108,6 +111,9 @@ HEADERS += uefitool.h \
 SOURCES += uefitool_main.cpp \
  uefitool.cpp \
  repairguide.cpp \
+ variableeditordialog.cpp \
+ ../common/hiiparser.cpp \
+ ../common/nvrameditor.cpp \
  searchdialog.cpp \
  hexviewdialog.cpp \
  hexlineedit.cpp \
