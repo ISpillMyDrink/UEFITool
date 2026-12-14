@@ -308,6 +308,10 @@ USTATUS FfsBuilder::buildPadding(const UModelIndex & index, UByteArray & padding
     else if (action == Actions::Erase) {
         return erase(index, padding);
     }
+    else if (action == Actions::Replace) {
+        padding = model->full(index);
+        return U_SUCCESS;
+    }
 
     msg(UString("buildPadding: unexpected action ") + actionTypeToUString(action), index);
     return U_NOT_IMPLEMENTED;

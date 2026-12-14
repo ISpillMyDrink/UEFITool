@@ -409,6 +409,7 @@
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
      <addaction name="actionReplaceWithImage"/>
+     <addaction name="actionTransplantBlock"/>
     </widget>
     <widget class="QMenu" name="menuPaddingActions">
      <property name="title">
@@ -419,6 +420,8 @@
      <addaction name="menuHashActions"/>
      <addaction name="separator"/>
      <addaction name="actionExtract"/>
+     <addaction name="separator"/>
+     <addaction name="actionTransplantBlock"/>
     </widget>
     <widget class="QMenu" name="menuVolumeActions">
      <property name="title">
@@ -958,6 +961,14 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Alt+R</string>
+   </property>
+  </action>
+  <action name="actionTransplantBlock">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Transplant block from image...</string>
    </property>
   </action>
   <action name="actionIdentityInfo">

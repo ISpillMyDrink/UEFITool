@@ -543,6 +543,7 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionReplace, SIGNAL(triggered()), this, SLOT(replaceAsIs()));
     connect(ui->actionReplaceBody, SIGNAL(triggered()), this, SLOT(replaceBody()));
     connect(ui->actionReplaceWithImage, SIGNAL(triggered()), this, SLOT(replaceWithImage()));
+    connect(ui->actionTransplantBlock, SIGNAL(triggered()), this, SLOT(transplantBlock()));
     connect(ui->actionRemove, SIGNAL(triggered()), this, SLOT(remove()));
     connect(ui->actionErase, SIGNAL(triggered()), this, SLOT(eraseItem()));
     connect(ui->actionRebuild, SIGNAL(triggered()), this, SLOT(rebuild()));
@@ -704,6 +705,7 @@ void UEFITool::init()
     ui->actionVerifyImage->setEnabled(false);
     ui->actionErase->setEnabled(false);
     ui->actionReplaceWithImage->setEnabled(false);
+    ui->actionTransplantBlock->setEnabled(false);
     ui->actionInsertInto->setEnabled(false);
     ui->actionInsertBefore->setEnabled(false);
     ui->actionInsertAfter->setEnabled(false);
@@ -1005,6 +1007,9 @@ void UEFITool::populateUi(const QModelIndex & current)
     ui->actionRebuild->setEnabled(canRebuild);
     ui->actionReplace->setEnabled(canReplace);
     ui->actionReplaceWithImage->setEnabled(canReplace);
+    const bool canTransplant = type == Types::Padding
+        || (type == Types::Region && (subtype == Subtypes::GbeRegion || subtype == Subtypes::EcRegion));
+    ui->actionTransplantBlock->setEnabled(canTransplant);
     ui->actionReplaceBody->setEnabled(type == Types::File || type == Types::Section);
     ui->actionRemove->setEnabled(type == Types::File || type == Types::Section);
     ui->actionErase->setEnabled(type == Types::File || type == Types::Section);
@@ -1214,6 +1219,7 @@ void UEFITool::populateVirtualUi(const QModelIndex & current)
     ui->actionReplace->setEnabled(false);
     ui->actionReplaceBody->setEnabled(false);
     ui->actionReplaceWithImage->setEnabled(false);
+    ui->actionTransplantBlock->setEnabled(false);
     ui->actionRemove->setEnabled(false);
     ui->actionErase->setEnabled(false);
     ui->actionRebuild->setEnabled(false);
@@ -1857,6 +1863,110 @@ void UEFITool::replaceWithImage()
     }
     ui->statusBar->showMessage(
         tr("Copied from %1, the image is ready to be saved").arg(QFileInfo(path).fileName()), 5000);
+    imageEdited = true;
+    updateWindowTitle();
+    scheduleVirtualRefresh();
+}
+
+void UEFITool::transplantBlock()
+{
+    const QModelIndex target = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!target.isValid())
+        return;
+    const UINT8 targetType = model->type(target);
+    const UINT8 targetSubtype = model->subtype(target);
+    const bool transplantable = targetType == Types::Padding
+        || (targetType == Types::Region
+            && (targetSubtype == Subtypes::GbeRegion || targetSubtype == Subtypes::EcRegion));
+    if (!transplantable) {
+        QMessageBox::critical(this, tr("Transplant failed"),
+                              tr("A GbE region, EC region or padding block can be transplanted"), QMessageBox::Ok);
+        return;
+    }
+
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Select the image to transplant from"), openImageDir,
+        tr("Firmware images (*.bin *.rom *.fd *.cap *.scap *.bio *.wph *.dec);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Transplant failed"), tr("Can't open the donor image"), QMessageBox::Ok);
+        return;
+    }
+    const QByteArray bytes = inputFile.readAll();
+    inputFile.close();
+
+    TreeModel donorModel;
+    FfsParser donorParser(&donorModel);
+    (void)donorParser.parse(UByteArray(bytes.constData(), bytes.size()));
+    if (donorModel.rowCount() == 0) {
+        QMessageBox::critical(this, tr("Transplant failed"),
+                              tr("The donor image could not be parsed, or holds no items"), QMessageBox::Ok);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Transplant from %1").arg(QFileInfo(path).fileName()));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QTreeView* donorTree = new QTreeView(&dialog);
+    donorTree->setModel(&donorModel);
+    donorTree->setSelectionBehavior(QAbstractItemView::SelectRows);
+    donorTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    donorTree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    donorTree->setUniformRowHeights(true);
+    donorTree->setAlternatingRowColors(true);
+    donorTree->expandToDepth(1);
+    layout->addWidget(donorTree);
+    QLabel* hint =
+        new QLabel(tr("Choose the %1 to transplant. A GbE NVM gets both banks and its checksum repaired.")
+                       .arg(itemSubtypeToUString(targetType, targetSubtype)),
+                   &dialog);
+    layout->addWidget(hint);
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    QPushButton* okButton = buttons->button(QDialogButtonBox::Ok);
+    okButton->setEnabled(false);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(donorTree->selectionModel(), &QItemSelectionModel::currentChanged, &dialog,
+            [&donorModel, targetType, targetSubtype, okButton](const QModelIndex & current, const QModelIndex &) {
+                okButton->setEnabled(current.isValid()
+                                     && donorModel.type(current) == targetType
+                                     && donorModel.subtype(current) == targetSubtype);
+            });
+    layout->addWidget(buttons);
+    dialog.resize(760, 520);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const UModelIndex source = donorTree->currentIndex();
+    if (!source.isValid())
+        return;
+
+    const auto offsetText = [](const TreeModel & tree, const UModelIndex & index) {
+        return tree.compressed(index) ? QStringLiteral("decompressed") : usprintf("%08Xh", tree.base(index));
+    };
+    const QString targetOffset = offsetText(*model, target);
+    const QString sourceOffset = offsetText(donorModel, source);
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->transplantBlock(target, donorModel, source);
+    if (result) {
+        QMessageBox::critical(this, tr("Transplant failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    const QModelIndex replaced = ffsOps->getLastReplacement();
+    if (replaced.isValid()) {
+        ui->structureTreeView->setCurrentIndex(replaced);
+        ui->structureTreeView->scrollTo(replaced, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(tr("Transplanted %1 at %2 from %3 at %4")
+                                   .arg(itemSubtypeToUString(targetType, targetSubtype))
+                                   .arg(targetOffset)
+                                   .arg(QFileInfo(path).fileName())
+                                   .arg(sourceOffset),
+                               8000);
     imageEdited = true;
     updateWindowTitle();
     scheduleVirtualRefresh();

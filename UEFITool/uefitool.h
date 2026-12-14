@@ -121,6 +121,7 @@ private slots:
     void replaceAsIs();
     void replaceBody();
     void replaceWithImage();
+    void transplantBlock();
 
     void rebuild();
 

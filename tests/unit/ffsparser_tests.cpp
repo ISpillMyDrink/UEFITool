@@ -1621,6 +1621,100 @@ TEST_CASE("An FFS file can be inserted into a volume before its free space")
     CHECK(ParserInvariants(&builtModel).verify(built).empty());
 }
 
+static UINT16 gbeTestSum(const UByteArray & data, const UINT32 offset)
+{
+    UINT32 sum = 0;
+    for (UINT32 word = 0; word < 0x40; word++)
+        sum += (UINT8)data[(int)(offset + word * 2)] | ((UINT32)(UINT8)data[(int)(offset + word * 2 + 1)] << 8);
+    return (UINT16)sum;
+}
+
+TEST_CASE("A GbE region transplant repairs both NVM banks")
+{
+    const UByteArray donorImage = toBytes(intelImageWithGbeRegion());
+    const UByteArray targetImage = toBytes(intelImageWithGbeRegion());
+
+    TreeModel donorModel;
+    FfsParser donorParser(&donorModel);
+    REQUIRE(donorParser.parse(donorImage) == U_SUCCESS);
+    const UModelIndex donorGbe = findItem(donorModel, Types::Region, Subtypes::GbeRegion);
+    REQUIRE(donorGbe.isValid());
+
+    TreeModel targetModel;
+    FfsParser targetParser(&targetModel);
+    REQUIRE(targetParser.parse(targetImage) == U_SUCCESS);
+    const UModelIndex targetGbe = findItem(targetModel, Types::Region, Subtypes::GbeRegion);
+    REQUIRE(targetGbe.isValid());
+
+    FfsOperations operations(&targetModel);
+    REQUIRE(operations.transplantBlock(targetGbe, donorModel, donorGbe) == U_SUCCESS);
+    FfsBuilder builder(&targetModel);
+    UByteArray built;
+    REQUIRE(builder.build(targetModel.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == targetImage.size());
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    const UModelIndex gbe = findItem(builtModel, Types::Region, Subtypes::GbeRegion);
+    REQUIRE(gbe.isValid());
+    const UByteArray body = builtModel.body(gbe);
+    REQUIRE(body.size() == 0x1000);
+    CHECK(gbeTestSum(body, 0) == 0xBABA);
+    CHECK(gbeTestSum(body, 0x800) == 0xBABA);
+    CHECK(body.mid(0, 6) == UByteArray("\x00\x11\x22\x33\x44\x55", 6));
+    CHECK(body.mid(0x800, 6) == UByteArray("\x00\x11\x22\x33\x44\x55", 6));
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
+}
+
+TEST_CASE("EC and padding blocks transplant from another image")
+{
+    const UByteArray image = toBytes(intelImageWithEcRegion());
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex ec = findItem(model, Types::Region, Subtypes::EcRegion);
+    REQUIRE(ec.isValid());
+
+    TreeModel donor;
+    donor.addItem(0, Types::Region, Subtypes::EcRegion, UString("EC region"), UString(), UString(), UByteArray(),
+                  UByteArray(0x1000, 'Z'), UByteArray(), Fixed, UModelIndex());
+    REQUIRE(donor.rowCount() == 1);
+    FfsOperations operations(&model);
+    REQUIRE(operations.transplantBlock(ec, donor, donor.index(0, 0)) == U_SUCCESS);
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+    CHECK(built.indexOf(UByteArray(0x1000, 'Z')) >= 0);
+
+    // The invalid section header makes the rest of the file one Non-UEFI data padding item
+    const std::string fileBody = std::string("\x02\x00\x00\x26", 4) + std::string(36, 'p');
+    const UByteArray paddingImage =
+        toBytes(ffsVolume(std::vector<std::string>(1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, fileBody))));
+    TreeModel paddingModel;
+    FfsParser paddingParser(&paddingModel);
+    REQUIRE(paddingParser.parse(paddingImage) == U_SUCCESS);
+    const UModelIndex padding = findItem(paddingModel, Types::Padding, 0xFF);
+    REQUIRE(padding.isValid());
+    const UINT32 paddingSize = paddingModel.fullSize(padding);
+
+    TreeModel paddingDonor;
+    paddingDonor.addItem(0, Types::Padding, Subtypes::DataPadding, UString("Padding"), UString(), UString(),
+                         UByteArray(), UByteArray(paddingSize, 'W'), UByteArray(), Fixed, UModelIndex());
+    FfsOperations paddingOps(&paddingModel);
+    REQUIRE(paddingOps.transplantBlock(padding, paddingDonor, paddingDonor.index(0, 0)) == U_SUCCESS);
+    FfsBuilder paddingBuilder(&paddingModel);
+    UByteArray paddingBuilt;
+    REQUIRE(paddingBuilder.build(paddingModel.index(0, 0), paddingBuilt) == U_SUCCESS);
+    CHECK(paddingBuilt.size() == paddingImage.size());
+    CHECK(paddingBuilt.indexOf(UByteArray(paddingSize, 'W')) >= 0);
+    TreeModel paddingBuiltModel;
+    FfsParser paddingBuiltParser(&paddingBuiltModel);
+    REQUIRE(paddingBuiltParser.parse(paddingBuilt) == U_SUCCESS);
+    CHECK(ParserInvariants(&paddingBuiltModel).verify(paddingBuilt).empty());
+}
+
 TEST_CASE("Replacing a section inside a compressed volume recompresses it")
 {
     const std::string inner = ffsVolume(std::vector<std::string>(

@@ -39,6 +39,8 @@ public:
     // Insert an FFS file into a volume, before a reference item or before its trailing free space
     USTATUS insertFile(const UModelIndex & volume, const UByteArray & data, const UINT8 mode,
                        const UModelIndex & reference = UModelIndex());
+    // Copy a GbE region, EC region or padding block from another image, repairing a GbE NVM
+    USTATUS transplantBlock(const UModelIndex & target, const TreeModel & donor, const UModelIndex & source);
 
     USTATUS remove(const UModelIndex & index);
     // Fill a file or section with the volume's empty byte, keeping its size and every offset

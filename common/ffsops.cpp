@@ -13,6 +13,7 @@
 
 #include "ffsops.h"
 #include "ffs.h"
+#include "gbe.h"
 #include "utility.h"
 
 USTATUS FfsOperations::extract(const UModelIndex & index, UString & name, UByteArray & extracted, const UINT8 mode)
@@ -94,6 +95,12 @@ USTATUS FfsOperations::replace(const UModelIndex & index, UByteArray & data, con
             if (result == U_SUCCESS)
                 result = parser.parseVolumeBody(newIndex);
             break;
+        case Types::Padding:
+            // A transplant keeps the padding size and kind, and the builder passes the new bytes through
+            newIndex = model->addItem(offset, Types::Padding, model->subtype(index), model->name(index), UString(),
+                                      UString(), UByteArray(), replacement, UByteArray(), Fixed, parent);
+            result = newIndex.isValid() ? U_SUCCESS : U_OUT_OF_RESOURCES;
+            break;
         case Types::Region: {
             // Every region subtype is replaceable: the ones with a parser of their own go through it, and the
             // rest keep their bytes as a region, with the contents tried as a raw area first
@@ -122,6 +129,10 @@ USTATUS FfsOperations::replace(const UModelIndex & index, UByteArray & data, con
                     }
                 }
             }
+            // A region parser that keeps the bytes without breaking them into items still needs its body
+            // tiled, or the builder sees an empty region body and refuses the rebuild
+            if (result == U_SUCCESS && newIndex.isValid() && model->rowCount(newIndex) == 0)
+                addPadding(model, 0, replacement, newIndex);
         } break;
         default: break;
     }
@@ -154,6 +165,96 @@ USTATUS FfsOperations::replaceWithItem(const UModelIndex & target, const TreeMod
     UByteArray data = donor.full(source);
     if (data.isEmpty())
         return U_INVALID_PARAMETER;
+    return replace(target, data, REPLACE_MODE_AS_IS);
+}
+
+// The sum of the 64 little-endian words of an NVM bank, with its checksum word at 7Eh
+static UINT16 gbeBankSum(const UByteArray & data, const UINT32 bankOffset)
+{
+    UINT32 sum = 0;
+    for (UINT32 word = 0; word < GBE_NVM_BANK_SIZE / 2; word++) {
+        const UINT32 offset = bankOffset + word * 2;
+        sum += (UINT8)data[offset] | ((UINT32)(UINT8)data[offset + 1] << 8);
+    }
+    return (UINT16)sum;
+}
+
+// A transplanted GbE region has to carry one MAC in both banks and a checksum of 0xBABA, or Linux refuses
+// the NIC. The bank with the valid donor checksum is the one whose identity is kept
+static void repairGbeNvm(UByteArray & data)
+{
+    if (data.size() < GBE_NVM_BANK_SIZE)
+        return;
+    const UINT32 bankSize = (UINT32)data.size() / 2;
+    const UINT32 bankCount = bankSize >= GBE_NVM_BANK_SIZE ? 2 : 1;
+    UINT32 active = 0;
+    for (UINT32 bank = 0; bank < bankCount; bank++) {
+        if (gbeBankSum(data, bank * bankSize) == GBE_NVM_CHECKSUM)
+            active = bank;
+    }
+
+    // Both halves then carry the same MAC and bank identity, as a replacement GbE should
+    if (bankCount == 2) {
+        const UByteArray bank = data.mid(active * bankSize, bankSize);
+        for (UINT32 other = 0; other < bankCount; other++) {
+            if (other == active)
+                continue;
+            for (UINT32 i = 0; i < bankSize; i++)
+                data[other * bankSize + i] = bank[i];
+        }
+    }
+
+    for (UINT32 bank = 0; bank < bankCount; bank++) {
+        const UINT32 offset = bank * bankSize;
+        const UINT32 useWordOffset = offset + 0x26; // Word 13h
+        UINT16 useWord = (UINT8)data[useWordOffset] | ((UINT16)(UINT8)data[useWordOffset + 1] << 8);
+        useWord = (UINT16)((useWord & ~0xC000) | 0x8000);
+        data[useWordOffset] = (char)(useWord & 0xFF);
+        data[useWordOffset + 1] = (char)(useWord >> 8);
+
+        data[offset + GBE_NVM_CHECKSUM_OFFSET] = 0;
+        data[offset + GBE_NVM_CHECKSUM_OFFSET + 1] = 0;
+        const UINT16 checksum = (UINT16)(GBE_NVM_CHECKSUM - gbeBankSum(data, offset));
+        data[offset + GBE_NVM_CHECKSUM_OFFSET] = (char)(checksum & 0xFF);
+        data[offset + GBE_NVM_CHECKSUM_OFFSET + 1] = (char)(checksum >> 8);
+    }
+}
+
+USTATUS FfsOperations::transplantBlock(const UModelIndex & target, const TreeModel & donor,
+                                       const UModelIndex & source)
+{
+    if (!target.isValid() || !source.isValid() || model->type(target) != donor.type(source))
+        return U_INVALID_PARAMETER;
+
+    UByteArray data = donor.full(source);
+    if (data.isEmpty())
+        return U_INVALID_PARAMETER;
+
+    UINT32 size = 0;
+    UINT8 fill = 0xFF;
+    const UINT8 targetType = model->type(target);
+    if (targetType == Types::Region) {
+        const UINT8 subtype = model->subtype(target);
+        if ((subtype != Subtypes::GbeRegion && subtype != Subtypes::EcRegion) || donor.subtype(source) != subtype)
+            return U_INVALID_PARAMETER;
+        size = (UINT32)model->bodySize(target);
+    }
+    else if (targetType == Types::Padding) {
+        size = model->fullSize(target);
+        if (model->subtype(target) == Subtypes::ZeroPadding)
+            fill = 0x00;
+    }
+    else {
+        return U_INVALID_PARAMETER;
+    }
+
+    if (data.size() > (int)size)
+        data = data.left(size);
+    else if (data.size() < (int)size)
+        data += UByteArray(size - data.size(), (char)fill);
+    if (targetType == Types::Region && model->subtype(target) == Subtypes::GbeRegion)
+        repairGbeNvm(data);
+
     return replace(target, data, REPLACE_MODE_AS_IS);
 }
 

@@ -111,6 +111,8 @@ int main(int argc, char** argv)
     std::printf("cross-image replace action: %s\n", replaceWithImage ? "yes" : "no");
     QAction* identity = tool.findChild<QAction*>("actionIdentityInfo");
     std::printf("identity information action: %s\n", identity ? "yes" : "no");
+    QAction* transplant = tool.findChild<QAction*>("actionTransplantBlock");
+    std::printf("transplant block action: %s\n", transplant ? "yes" : "no");
     QAction* insertInto = tool.findChild<QAction*>("actionInsertInto");
     QAction* insertBefore = tool.findChild<QAction*>("actionInsertBefore");
     QAction* insertAfter = tool.findChild<QAction*>("actionInsertAfter");
