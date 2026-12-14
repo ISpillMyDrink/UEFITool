@@ -192,8 +192,9 @@ public:
     // The Boot Guard public keys as PEM texts, each with its kind: ACM, Key Manifest or Boot Policy
     std::vector<std::pair<UString, UByteArray>> getPublicKeys() const;
 
-    // Obtain offset/address difference
+    // Obtain offset/address difference and the FIT pointer found in the last VTF or at the image end
     UINT64 getAddressDiff() const { return addressDiff; }
+    UINT32 getFitPointer() const { return fitPointer; }
     std::vector<std::pair<UModelIndex, UINT64>> getIndexesAddressDiffs() const { return indexesAddressDiffs; }
 
     // Output some info to stdout

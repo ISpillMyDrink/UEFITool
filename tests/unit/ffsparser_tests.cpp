@@ -399,19 +399,19 @@ static std::string ffsVolume(const std::vector<std::string> & files)
 }
 
 // One valid Intel microcode update, with a zeroed data area and the checksum that makes its words sum to zero
-static std::string intelMicrocodeUpdate()
+static std::string intelMicrocodeUpdate(const size_t totalSize = 0x60)
 {
-    std::string update(0x60, '\0');
-    put(update, 0, 1, 4);        // Header type
-    put(update, 4, 1, 4);        // Update revision
-    put(update, 8, 0x2024, 2);   // Date year, BCD
-    update[10] = 0x01;           // Date day, BCD
-    update[11] = 0x01;           // Date month, BCD
-    put(update, 12, 0x306A0, 4); // Processor signature
-    put(update, 20, 1, 4);       // Loader revision
-    put(update, 24, 0x22, 4);    // Platform IDs
-    put(update, 28, 0x30, 4);    // Data size
-    put(update, 32, 0x60, 4);    // Total size
+    std::string update(totalSize, '\0');
+    put(update, 0, 1, 4);                 // Header type
+    put(update, 4, 1, 4);                 // Update revision
+    put(update, 8, 0x2024, 2);            // Date year, BCD
+    update[10] = 0x01;                    // Date day, BCD
+    update[11] = 0x01;                    // Date month, BCD
+    put(update, 12, 0x306A0, 4);          // Processor signature
+    put(update, 20, 1, 4);                // Loader revision
+    put(update, 24, 0x22, 4);             // Platform IDs
+    put(update, 28, totalSize - 0x30, 4); // Data size
+    put(update, 32, totalSize, 4);        // Total size
     UINT32 sum = 0;
     for (size_t i = 0; i < update.size(); i += 4)
         sum += (UINT32)(UINT8)update[i]
@@ -460,6 +460,15 @@ static int countItems(const TreeModel & model, const UINT8 type, const UModelInd
 static bool hasMessage(const FfsParser & parser, const std::string & text)
 {
     const std::vector<std::pair<UString, UModelIndex>> messages = parser.getMessages();
+    for (size_t i = 0; i < messages.size(); i++)
+        if (str(messages[i].first).find(text) != std::string::npos)
+            return true;
+    return false;
+}
+
+static bool hasBuilderMessage(const FfsBuilder & builder, const std::string & text)
+{
+    const std::vector<std::pair<UString, UModelIndex>> messages = builder.getMessages();
     for (size_t i = 0; i < messages.size(); i++)
         if (str(messages[i].first).find(text) != std::string::npos)
             return true;
@@ -969,6 +978,40 @@ static UModelIndex findItem(const TreeModel & model, const UINT8 type, const UIN
             return found;
     }
     return UModelIndex();
+}
+
+static UModelIndex findFileGuid(const TreeModel & model, const std::string & guid,
+                                const UModelIndex & index = UModelIndex())
+{
+    if (index.isValid()
+        && model.type(index) == Types::File
+        && model.header(index).size() >= 16
+        && model.header(index).left(16) == UByteArray(guid.data(), 16))
+        return index;
+    for (int i = 0; i < model.rowCount(index); i++) {
+        const UModelIndex found = findFileGuid(model, guid, model.index(i, 0, index));
+        if (found.isValid())
+            return found;
+    }
+    return UModelIndex();
+}
+
+// A FIT header and one microcode row, with a valid whole-table checksum
+static std::string fitTableWithMicrocode(const UINT64 address)
+{
+    std::string fit(0x20, '\0');
+    fit.replace(0, 8, "_FIT_   ");
+    put(fit, 8, 2, 4);       // Number of entries, header included
+    put(fit, 12, 0x0100, 2); // FIT version
+    fit[14] = (char)0x80;    // Header type and ChecksumValid
+    put(fit, 0x10, address, 8);
+    put(fit, 0x18, 0, 4); // Microcode size is not used
+    put(fit, 0x1C, 0x0100, 2);
+    fit[0x1E] = 0x01; // Microcode
+    fit[0x1F] = 0;
+    fit[15] = 0;
+    fit[15] = (char)calculateChecksum8(reinterpret_cast<const UINT8*>(fit.data()), (UINT32)fit.size());
+    return fit;
 }
 
 // One 4 KB GbE bank with an NVM area at its start, a valid checksum and the given last MAC byte
@@ -1511,6 +1554,109 @@ TEST_CASE("An Insyde iFlash update after a PE image is found and wrapped with th
     CHECK(model.rowCount(root) == 2);
     CHECK(model.subtype(model.index(1, 0, root)) == Subtypes::InsydeIflashCapsule);
     CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("The builder moves FIT entries with the microcode they point at")
+{
+    std::string ucodeGuid(16, '\x44'), fillerGuid(16, '\x44'), fitGuid(16, '\x44');
+    ucodeGuid[15] = 1;
+    fillerGuid[15] = 2;
+    fitGuid[15] = 3;
+    const std::string vtfGuid("\x2E\x06\xA0\x1B\x79\xC7\x82\x45\x85\x66\x33\x6A\xE8\xF7\x8F\x09", 16);
+
+    const std::string vol1 = ffsVolume(
+        std::vector<std::string>({ ffsFileGuid(fillerGuid, EFI_FV_FILETYPE_RAW, std::string(0x200, 'f')),
+                                   ffsFileGuid(ucodeGuid, EFI_FV_FILETYPE_RAW, intelMicrocodeUpdate()),
+                                   ffsFileGuid(fitGuid, EFI_FV_FILETYPE_RAW, fitTableWithMicrocode(0)) }));
+    const std::string vol2 =
+        ffsVolume(std::vector<std::string>({ ffsFileGuid(vtfGuid, EFI_FV_FILETYPE_RAW, std::string(0xE8, 'v')) }));
+    std::string raw = vol1 + vol2;
+
+    TreeModel opened;
+    FfsParser openedParser(&opened);
+    REQUIRE(openedParser.parse(toBytes(raw)) == U_SUCCESS);
+    const UModelIndex ucodeFile = findFileGuid(opened, ucodeGuid);
+    const UModelIndex fitFile = findFileGuid(opened, fitGuid);
+    const UModelIndex vtf = findFileGuid(opened, vtfGuid);
+    REQUIRE(ucodeFile.isValid());
+    REQUIRE(fitFile.isValid());
+    REQUIRE(vtf.isValid());
+
+    const UINT32 ucodeBody = opened.base(ucodeFile) + opened.headerSize(ucodeFile);
+    const UINT32 fitBody = opened.base(fitFile) + opened.headerSize(fitFile);
+    const UINT64 addressDiff = openedParser.getAddressDiff();
+    raw.replace(fitBody, 0x20, fitTableWithMicrocode(addressDiff + ucodeBody));
+    const UINT32 fitPointer = (UINT32)(addressDiff + fitBody);
+    put(raw, opened.base(vtf) + opened.headerSize(vtf) + opened.bodySize(vtf) - 0x40, fitPointer, 4);
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(toBytes(raw)) == U_SUCCESS);
+    REQUIRE(parser.getFitTable().size() == 2);
+    const UModelIndex openedFiller = findFileGuid(model, fillerGuid);
+    REQUIRE(openedFiller.isValid());
+    const std::string oldAddress = str(parser.getFitTable()[1].first[0]);
+
+    std::vector<UModelIndex> targets;
+    for (size_t i = 0; i < parser.getFitTable().size(); i++)
+        targets.push_back(parser.getFitTable()[i].second);
+    FfsBuilder plainBuilder(&model);
+    plainBuilder.setFitRelocation(targets, parser.getAddressDiff(), parser.getFitPointer());
+    UByteArray unchanged;
+    REQUIRE(plainBuilder.build(model.index(0, 0), unchanged) == U_SUCCESS);
+    CHECK(unchanged == toBytes(raw));
+    CHECK_FALSE(hasBuilderMessage(plainBuilder, "relocateFit: moved"));
+
+    FfsOperations operations(&model);
+    UByteArray newFiller = toBytes(std::string(0x220, 'f'));
+    REQUIRE(operations.replace(openedFiller, newFiller, REPLACE_MODE_BODY) == U_SUCCESS);
+
+    FfsBuilder builder(&model);
+    builder.setFitRelocation(targets, parser.getAddressDiff(), parser.getFitPointer());
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(hasBuilderMessage(builder, "relocateFit: moved"));
+
+    TreeModel verified;
+    FfsParser verifiedParser(&verified);
+    REQUIRE(verifiedParser.parse(built) == U_SUCCESS);
+    REQUIRE(verifiedParser.getFitTable().size() == 2);
+    const UModelIndex newUcode = findFileGuid(verified, ucodeGuid);
+    REQUIRE(newUcode.isValid());
+    const UINT64 newAddress =
+        verifiedParser.getAddressDiff() + verified.base(newUcode) + verified.headerSize(newUcode);
+    CHECK(str(verifiedParser.getFitTable()[1].first[0])
+          == str(usprintf("%016llXh", (unsigned long long)newAddress)));
+    CHECK(str(verifiedParser.getFitTable()[1].first[0]) != oldAddress);
+    CHECK_FALSE(hasMessage(verifiedParser, "invalid FIT table checksum"));
+    CHECK_FALSE(hasMessage(verifiedParser, "FIT entry"));
+    CHECK(ParserInvariants(&verified).verify(built).empty());
+
+    // Growing the microcode itself keeps its base but moves the FIT table after it, so the target has to be
+    // followed through the replacement and the VTF pointer has to move
+    TreeModel direct;
+    FfsParser directParser(&direct);
+    REQUIRE(directParser.parse(toBytes(raw)) == U_SUCCESS);
+    const UModelIndex directUcode = findFileGuid(direct, ucodeGuid);
+    REQUIRE(directUcode.isValid());
+    FfsOperations directOps(&direct);
+    UByteArray bigger = toBytes(intelMicrocodeUpdate(0x80));
+    REQUIRE(directOps.replace(directUcode, bigger, REPLACE_MODE_BODY) == U_SUCCESS);
+    std::vector<UModelIndex> directTargets;
+    for (size_t i = 0; i < directParser.getFitTable().size(); i++)
+        directTargets.push_back(directParser.getFitTable()[i].second);
+    FfsBuilder directBuilder(&direct);
+    directBuilder.setFitRelocation(directTargets, directParser.getAddressDiff(), directParser.getFitPointer());
+    UByteArray directBuilt;
+    REQUIRE(directBuilder.build(direct.index(0, 0), directBuilt) == U_SUCCESS);
+    TreeModel directVerified;
+    FfsParser directVerifiedParser(&directVerified);
+    REQUIRE(directVerifiedParser.parse(directBuilt) == U_SUCCESS);
+    REQUIRE(directVerifiedParser.getFitTable().size() == 2);
+    CHECK(str(directVerifiedParser.getFitTable()[1].first[0]) == oldAddress);
+    CHECK_FALSE(hasMessage(directVerifiedParser, "invalid FIT table checksum"));
+    CHECK_FALSE(hasMessage(directVerifiedParser, "FIT entry"));
+    CHECK(ParserInvariants(&directVerified).verify(directBuilt).empty());
 }
 
 TEST_CASE("Removing a file before a Volume Top File is refused, as its address would change")

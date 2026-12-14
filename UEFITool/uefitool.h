@@ -280,6 +280,7 @@ private slots:
     void toggleVirtualOnlyChanges(bool enabled);
     bool verifyBuiltImage(const UByteArray & image, QString & failure);
     void applyHexPatch(const QModelIndex & index, const UINT8 mode);
+    void configureFitRelocation();
     void showBuilderMessages();
 
     void recursivelyUpdateItemExpandedState(QModelIndex root, bool state);

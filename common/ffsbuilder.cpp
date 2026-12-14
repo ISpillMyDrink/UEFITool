@@ -17,6 +17,7 @@
 
 #include "descriptor.h"
 #include "ffs.h"
+#include "intel_fit.h"
 #include "nvram.h"
 #include "parsingdata.h"
 #include "peimage.h"
@@ -70,12 +71,48 @@ static bool hasChangedDescendant(const TreeModel* model, const UModelIndex & ind
     return false;
 }
 
+UINT32 FfsBuilder::builtOffset(const UModelIndex & index) const
+{
+    if (!index.isValid())
+        return UINT32_MAX;
+    const std::map<const void*, UINT32>::const_iterator found = builtOffsets.find(index.internalPointer());
+    return found == builtOffsets.end() ? UINT32_MAX : found->second;
+}
+
+// build() uses the base its parent computed, so every item knows where it landed in the built image
+USTATUS FfsBuilder::buildAt(const UModelIndex & index, UByteArray & data, const UINT32 base)
+{
+    const UINT32 previous = builtBase;
+    builtBase = base;
+    const USTATUS result = build(index, data);
+    builtBase = previous;
+    return result;
+}
+
+// An item the builder passes through keeps the relative offsets of everything below it, which a FIT row or the
+// VTF pointer may need even when only an ancestor is rebuilt
+void FfsBuilder::recordOffsets(const UModelIndex & index, const UINT32 base)
+{
+    for (int i = 0; i < model->rowCount(index); i++) {
+        const UModelIndex child = model->index(i, 0, index);
+        const UINT32 childBase = base + model->offset(child);
+        builtOffsets[child.internalPointer()] = childBase;
+        recordOffsets(child, childBase);
+    }
+}
+
 USTATUS FfsBuilder::build(const UModelIndex & root, UByteArray & image)
 {
     USTATUS result = U_SUCCESS;
 
     if (!root.isValid())
         return U_INVALID_PARAMETER;
+
+    if (!root.parent().isValid())
+        builtOffsets.clear();
+    builtOffsets[root.internalPointer()] = builtBase;
+    if (model->action(root) == Actions::NoAction)
+        recordOffsets(root, builtBase);
 
     switch (model->type(root)) {
         case Types::Root:
@@ -99,7 +136,194 @@ USTATUS FfsBuilder::build(const UModelIndex & root, UByteArray & image)
         default:             result = buildGeneric(root, image); break;
     }
 
+    if (result == U_SUCCESS && !root.parent().isValid() && !fitTargets.empty())
+        result = relocateFit(root, image);
     return result;
+}
+
+// The counterpart of an old child below the item that replaced its parent. The row, name and kind narrow it
+// down, and a removed item is never its own counterpart
+static UModelIndex fitChildFor(const TreeModel* model, const UModelIndex & parent, const UModelIndex & oldChild)
+{
+    const UINT8 type = model->type(oldChild);
+    const UINT8 subtype = model->subtype(oldChild);
+    int fallback = -1;
+    const int row = oldChild.row();
+    if (row < model->rowCount(parent)) {
+        const UModelIndex candidate = model->index(row, 0, parent);
+        if (model->action(candidate) != Actions::Remove
+            && model->type(candidate) == type
+            && model->subtype(candidate) == subtype)
+            fallback = row;
+    }
+    for (int i = 0; i < model->rowCount(parent); i++) {
+        const UModelIndex candidate = model->index(i, 0, parent);
+        if (model->action(candidate) == Actions::Remove
+            || model->type(candidate) != type
+            || model->subtype(candidate) != subtype)
+            continue;
+        if (model->name(candidate) == model->name(oldChild)
+            && model->text(candidate) == model->text(oldChild)
+            && model->offset(candidate) == model->offset(oldChild))
+            return candidate;
+        if (fallback < 0)
+            fallback = i;
+    }
+    return fallback < 0 ? UModelIndex() : model->index(fallback, 0, parent);
+}
+
+// An item an edit removed is replaced by an item the builder keeps. A replacement of an ancestor also carries
+// the old item's descendants, so follow the path down to the target
+static UModelIndex fitSurvivingItem(const TreeModel* model, const UModelIndex & item)
+{
+    if (!item.isValid())
+        return UModelIndex();
+    const UModelIndex parent = item.parent();
+    if (!parent.isValid())
+        return item;
+    const UModelIndex newParent = fitSurvivingItem(model, parent);
+    if (!newParent.isValid())
+        return UModelIndex();
+    if (newParent == parent && model->action(item) != Actions::Remove)
+        return item;
+    return fitChildFor(model, newParent, item);
+}
+
+static UModelIndex lastVolumeTopFile(const TreeModel* model, const UModelIndex & index)
+{
+    UModelIndex found = isVolumeTopFile(model, index) ? index : UModelIndex();
+    for (int i = 0; i < model->rowCount(index); i++) {
+        const UModelIndex child = lastVolumeTopFile(model, model->index(i, 0, index));
+        if (child.isValid())
+            found = child;
+    }
+    return found;
+}
+
+// Serve each FIT entry that points at an item from the old position of that item to its new one, then rewrite the
+// VTF pointer when the table itself moved and recalculate the table checksum
+USTATUS FfsBuilder::relocateFit(const UModelIndex & root, UByteArray & image)
+{
+    if (fitPointer == 0 || fitAddressDiff == 0 || fitPointer < fitAddressDiff)
+        return U_SUCCESS;
+
+    // The header row of the parsed table names the item holding it, which survives an edit that overwrote its
+    // old address with a replacement
+    const UModelIndex oldFitItem = fitTargets.empty() ? UModelIndex() : fitTargets[0];
+    const UModelIndex fitItem = fitSurvivingItem(model, oldFitItem);
+    const UINT32 fitBase = builtOffset(fitItem);
+    if (!oldFitItem.isValid() || !fitItem.isValid()) {
+        msg(UString("relocateFit: the FIT table was removed by the edit"), oldFitItem);
+        return U_INVALID_FIT;
+    }
+    if (fitBase == UINT32_MAX) {
+        msg(UString("relocateFit: the FIT table is inside an item the edit removed"), fitItem);
+        return U_INVALID_FIT;
+    }
+    if (fitBase > (UINT32)INT32_MAX)
+        return U_INVALID_FIT;
+
+    // Find the table inside the item the parser named, as an edit below it can move it within the file
+    const UINT64 signatureValue = INTEL_FIT_SIGNATURE;
+    const UByteArray signature(reinterpret_cast<const char*>(&signatureValue), sizeof(signatureValue));
+    const UINT64 itemEnd = (UINT64)fitBase + model->fullSize(fitItem);
+    int fitOffset = -1;
+    for (int pos = image.indexOf(signature, (int)fitBase); pos >= 0 && (UINT64)pos < itemEnd;
+         pos = image.indexOf(signature, pos + 1)) {
+        INTEL_FIT_ENTRY header;
+        if (ByteReader(image).read((UINT64)pos, header) && header.Type == INTEL_FIT_TYPE_HEADER) {
+            fitOffset = pos;
+            break;
+        }
+    }
+    INTEL_FIT_ENTRY header;
+    if (fitOffset < 0 || !ByteReader(image).read((UINT64)fitOffset, header) || header.Size < 1) {
+        msg(UString("relocateFit: the FIT table is not where the old table was"), fitItem);
+        return U_INVALID_FIT;
+    }
+    const UINT64 fitSize = (UINT64)header.Size * sizeof(INTEL_FIT_ENTRY);
+    if ((UINT64)fitOffset + fitSize > (UINT64)image.size()) {
+        msg(UString("relocateFit: the FIT table is too big for the built image"), fitItem);
+        return U_INVALID_FIT;
+    }
+    if (header.Size != fitTargets.size()) {
+        msg(UString("relocateFit: the FIT table row count changed"), fitItem);
+        return U_INVALID_FIT;
+    }
+
+    std::vector<std::pair<UINT64, UINT64>> addressWrites;
+    const ByteReader reader(image);
+    for (UINT32 i = 1; i < header.Size && i < fitTargets.size(); i++) {
+        INTEL_FIT_ENTRY entry;
+        const UINT64 entryOffset = (UINT64)fitOffset + (UINT64)i * sizeof(INTEL_FIT_ENTRY);
+        if (!reader.read(entryOffset, entry))
+            break;
+        const UModelIndex target = fitTargets[i];
+        const UModelIndex newTarget = fitSurvivingItem(model, target);
+        if (!target.isValid() || !newTarget.isValid())
+            continue;
+        const UINT32 targetBase = builtOffset(newTarget);
+        if (targetBase == UINT32_MAX) {
+            msg(UString("relocateFit: an item a FIT entry points at was removed"), target);
+            return U_INVALID_FIT;
+        }
+        if (entry.Address <= fitAddressDiff)
+            continue;
+        const UINT64 oldEntryBase = entry.Address - fitAddressDiff;
+        const UINT64 oldItemBase = model->base(target);
+        if (oldEntryBase < oldItemBase)
+            continue;
+        const UINT64 newAddress = fitAddressDiff + (UINT64)targetBase + (oldEntryBase - oldItemBase);
+        if (newAddress != entry.Address)
+            addressWrites.push_back(std::make_pair(entryOffset, newAddress));
+    }
+
+    // The VTF keeps the physical address of the table, and the table moves when its file does
+    const UINT64 fitAddress64 = (UINT64)fitOffset + fitAddressDiff;
+    if (fitAddress64 > 0xFFFFFFFF)
+        return U_INVALID_FIT;
+    const UINT32 newFitAddress = (UINT32)fitAddress64;
+    const UModelIndex vtf = lastVolumeTopFile(model, root);
+    UINT32 pointerOffset = UINT32_MAX;
+    if (vtf.isValid() && builtOffset(vtf) != UINT32_MAX && model->bodySize(vtf) >= INTEL_FIT_POINTER_OFFSET)
+        pointerOffset =
+            builtOffset(vtf) + model->headerSize(vtf) + model->bodySize(vtf) - INTEL_FIT_POINTER_OFFSET;
+    else if (image.size() >= INTEL_FIT_POINTER_OFFSET)
+        pointerOffset = (UINT32)image.size() - INTEL_FIT_POINTER_OFFSET;
+
+    bool pointerWrite = false;
+    if (pointerOffset != UINT32_MAX && (UINT64)pointerOffset + sizeof(UINT32) <= (UINT64)image.size()) {
+        UINT32 storedPointer = 0;
+        pointerWrite = reader.read(pointerOffset, storedPointer)
+            && storedPointer == fitPointer
+            && newFitAddress != fitPointer;
+    }
+
+    if (addressWrites.empty() && !pointerWrite)
+        return U_SUCCESS;
+    if (model->marking(fitItem) != BootGuardMarking::None) {
+        msg(UString("relocateFit: the FIT table is inside a protected range"), fitItem);
+        return U_INVALID_FIT;
+    }
+    if (pointerWrite && vtf.isValid() && model->marking(vtf) != BootGuardMarking::None) {
+        msg(UString("relocateFit: the VTF pointer is inside a protected range"), vtf);
+        return U_INVALID_FIT;
+    }
+
+    for (size_t i = 0; i < addressWrites.size(); i++)
+        memcpy(image.data() + addressWrites[i].first, &addressWrites[i].second, sizeof(UINT64));
+    if (pointerWrite)
+        memcpy(image.data() + pointerOffset, &newFitAddress, sizeof(newFitAddress));
+
+    // The FIT checksum covers the header and every entry, with its own byte zeroed
+    UByteArray table = image.mid(fitOffset, (int)fitSize);
+    const int checksumOffset = (int)offsetof(INTEL_FIT_ENTRY, Checksum);
+    table[checksumOffset] = 0;
+    table[checksumOffset] =
+        (char)calculateChecksum8(reinterpret_cast<const UINT8*>(table.constData()), (UINT32)table.size());
+    memcpy(image.data() + fitOffset, table.constData(), (size_t)fitSize);
+    msg(UString("relocateFit: moved the FIT entries and the VTF pointer with their components"), fitItem);
+    return U_SUCCESS;
 }
 
 USTATUS FfsBuilder::buildGeneric(const UModelIndex & index, UByteArray & data)
@@ -129,7 +353,7 @@ USTATUS FfsBuilder::buildGeneric(const UModelIndex & index, UByteArray & data)
 }
 
 USTATUS FfsBuilder::buildChildren(const UModelIndex & index, UByteArray & data, const bool sectionAlignment,
-                                  const bool fileAlignment, const UINT8 fillByte)
+                                  const bool fileAlignment, const UINT8 fillByte, const UINT32 base)
 {
     data.clear();
     for (int i = 0; i < model->rowCount(index); i++) {
@@ -153,7 +377,7 @@ USTATUS FfsBuilder::buildChildren(const UModelIndex & index, UByteArray & data, 
         }
 
         UByteArray childData;
-        const USTATUS result = build(child, childData);
+        const USTATUS result = buildAt(child, childData, base + (UINT32)data.size());
         if (result)
             return result;
         data += childData;
@@ -222,7 +446,8 @@ USTATUS FfsBuilder::buildCapsule(const UModelIndex & index, UByteArray & capsule
 
     UByteArray body;
     // Build every child, as capsules of vendor update files can hold more than one image
-    USTATUS result = buildChildren(index, body, false, false, 0xFF);
+    USTATUS result =
+        buildChildren(index, body, false, false, 0xFF, builtBase + (UINT32)model->header(index).size());
     if (result)
         return result;
 
@@ -275,7 +500,8 @@ USTATUS FfsBuilder::buildRawArea(const UModelIndex & index, UByteArray & rawArea
 
     // Rebuild the children in their order. Regions keep their size, and a volume below pads itself to its own
     UByteArray body;
-    USTATUS result = buildChildren(index, body, false, false, 0xFF);
+    USTATUS result =
+        buildChildren(index, body, false, false, 0xFF, builtBase + (UINT32)model->header(index).size());
     if (result)
         return result;
 
@@ -420,7 +646,7 @@ USTATUS FfsBuilder::buildVolume(const UModelIndex & index, UByteArray & volume)
         }
 
         UByteArray childData;
-        const USTATUS result = build(child, childData);
+        const USTATUS result = buildAt(child, childData, builtBase + (UINT32)header.size() + (UINT32)body.size());
         if (result)
             return result;
         if (!sawVtf && (UINT32)childData.size() != model->fullSize(child))
@@ -517,7 +743,7 @@ USTATUS FfsBuilder::buildFile(const UModelIndex & index, UByteArray & file)
     UByteArray body;
     USTATUS result = U_SUCCESS;
     if (model->rowCount(index))
-        result = buildChildren(index, body, true, false, 0x00);
+        result = buildChildren(index, body, true, false, 0x00, builtBase + (UINT32)header.size());
     else
         body = model->body(index);
     if (result)
@@ -707,7 +933,7 @@ USTATUS FfsBuilder::buildSection(const UModelIndex & index, UByteArray & section
 
     UByteArray body;
     if (model->rowCount(index)) {
-        USTATUS result = buildChildren(index, body, true, false, 0x00);
+        USTATUS result = buildChildren(index, body, true, false, 0x00, builtBase + (UINT32)header.size());
         if (result)
             return result;
     }

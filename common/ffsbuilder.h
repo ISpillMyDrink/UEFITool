@@ -14,6 +14,7 @@ WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
 #ifndef FFSBUILDER_H
 #define FFSBUILDER_H
 
+#include <map>
 #include <vector>
 
 #include "basetypes.h"
@@ -23,17 +24,34 @@ WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
 
 class FfsBuilder {
 public:
-    FfsBuilder(const TreeModel* treeModel) : model(treeModel) { }
+    FfsBuilder(const TreeModel* treeModel) : model(treeModel), fitAddressDiff(0), fitPointer(0), builtBase(0) { }
     ~FfsBuilder() { }
 
     std::vector<std::pair<UString, UModelIndex>> getMessages() const { return messagesVector; }
     void clearMessages() { messagesVector.clear(); }
 
+    // FIT rows from the parser of the opened image: skip the header row, pass each target item. The builder
+    // relocates the rows and the VTF pointer after the rest of the image was rebuilt
+    void setFitRelocation(const std::vector<UModelIndex> & targets, const UINT64 addressDiff,
+                          const UINT32 fitPointerValue)
+    {
+        fitTargets = targets;
+        fitAddressDiff = addressDiff;
+        fitPointer = fitPointerValue;
+    }
+
     USTATUS build(const UModelIndex & root, UByteArray & image);
+    // The offset of an item in the last build, or UINT32_MAX when the item was removed or not built
+    UINT32 builtOffset(const UModelIndex & index) const;
 
 private:
     const TreeModel* model;
     std::vector<std::pair<UString, UModelIndex>> messagesVector;
+    std::vector<UModelIndex> fitTargets;
+    UINT64 fitAddressDiff;
+    UINT32 fitPointer;
+    std::map<const void*, UINT32> builtOffsets;
+    UINT32 builtBase;
     void msg(const UString & message, const UModelIndex & index = UModelIndex())
     {
         messagesVector.push_back(std::pair<UString, UModelIndex>(message, index));
@@ -51,8 +69,11 @@ private:
     USTATUS buildSection(const UModelIndex & index, UByteArray & section);
     // Rebuilds the children in order, aligning a section to 4 bytes and a file to 8, as its container needs
     USTATUS buildChildren(const UModelIndex & index, UByteArray & data, const bool sectionAlignment,
-                          const bool fileAlignment, const UINT8 fillByte);
+                          const bool fileAlignment, const UINT8 fillByte, const UINT32 base);
     USTATUS buildGeneric(const UModelIndex & index, UByteArray & data);
+    USTATUS buildAt(const UModelIndex & index, UByteArray & data, const UINT32 base);
+    void recordOffsets(const UModelIndex & index, const UINT32 base);
+    USTATUS relocateFit(const UModelIndex & root, UByteArray & image);
 
     // Utility functions
     USTATUS erase(const UModelIndex & index, UByteArray & erased);

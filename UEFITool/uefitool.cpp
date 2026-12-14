@@ -1048,6 +1048,7 @@ void UEFITool::refreshVirtualView()
     // Rebuild the physical image when there are edits, otherwise use the bytes that were opened
     UByteArray rebuilt;
     if (modelHasActions(*model, model->index(0, 0))) {
+        configureFitRelocation();
         UByteArray built;
         if (ffsBuilder && ffsBuilder->build(model->index(0, 0), built) == U_SUCCESS)
             rebuilt = built;
@@ -2364,6 +2365,18 @@ bool UEFITool::verifyBuiltImage(const UByteArray & image, QString & failure)
     return problems.isEmpty();
 }
 
+// The FIT rows point at the items of the opened tree, so the builder can move them with the edits
+void UEFITool::configureFitRelocation()
+{
+    if (!ffsParser || !ffsBuilder)
+        return;
+    std::vector<UModelIndex> targets;
+    const std::vector<std::pair<std::vector<UString>, UModelIndex>> fitTable = ffsParser->getFitTable();
+    for (size_t i = 0; i < fitTable.size(); i++)
+        targets.push_back(fitTable[i].second);
+    ffsBuilder->setFitRelocation(targets, ffsParser->getAddressDiff(), ffsParser->getFitPointer());
+}
+
 void UEFITool::saveImageFile()
 {
     if (!model || !ffsBuilder || !model->rowCount())
@@ -2384,6 +2397,7 @@ void UEFITool::saveImageFile()
             return;
     }
 
+    configureFitRelocation();
     ffsBuilder->clearMessages();
     UByteArray image;
     const USTATUS result = ffsBuilder->build(model->index(0, 0), image);
@@ -2443,6 +2457,7 @@ void UEFITool::verifyImage()
     if (!model || !ffsBuilder || !model->rowCount())
         return;
 
+    configureFitRelocation();
     ffsBuilder->clearMessages();
     UByteArray image;
     const USTATUS result = ffsBuilder->build(model->index(0, 0), image);
