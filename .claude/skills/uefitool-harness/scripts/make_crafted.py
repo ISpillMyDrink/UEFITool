@@ -214,6 +214,20 @@ def fletcher32(b):
     return (c1 << 16) | c0
 
 
+def compatibility16_option_rom():
+    """A volume with a Compatibility16 section holding a 512-byte PCI option ROM, whose PCIR header names an
+    Intel vendor and device and a display class code."""
+    rom = bytearray(0x200)
+    rom[0] = 0x55
+    rom[1] = 0xAA
+    rom[2] = 1
+    rom[0x18:0x1C] = b'PCIR'
+    struct.pack_into('<HH', rom, 0x1C, 0x8086, 0x1234)
+    rom[0x25:0x28] = b'\x00\x03\x02'
+    struct.pack_into('<H', rom, 0x28, 1)
+    return volume([ffs_file('33333333-0000-0000-0000-000000000000', 0x02, section(0x16, bytes(rom)))], 0x2000)
+
+
 def amd_psp_bootloader_version():
     """An AMD ROM with a PSP directory holding one writable bootloader entry whose $PS1 header carries version
     0.8.1.74, so the image-level PSP version and entry flags are pinned down."""
@@ -979,6 +993,7 @@ def builders(corpus):
         'crafted-cpd-short-module-attributes.bin': cpd_short_module_attributes,
         'crafted-cpd-unknown-header-version.bin': cpd_unknown_header_version,
         'crafted-ifwi16-partition-size-wrap.bin': ifwi16_partition_size_wrap,
+        'crafted-compatibility16-option-rom.bin': compatibility16_option_rom,
         'crafted-amd-psp-bootloader-version.bin': amd_psp_bootloader_version,
         'crafted-amd-every-entry-type.bin': amd_every_entry_type,
         'crafted-short-section-headers.bin': short_section_headers,

@@ -611,6 +611,8 @@ typedef struct EFI_COMMON_SECTION_HEADER2_ {
 #define EFI_SECTION_VERSION               0x14
 #define EFI_SECTION_USER_INTERFACE        0x15
 #define EFI_SECTION_COMPATIBILITY16       0x16
+// Legacy PCI option ROM header inside a Compatibility16 section
+#define EFI_COMPATIBILITY16_PCIR_SIGNATURE 0x52494350 // "PCIR"
 #define EFI_SECTION_FIRMWARE_VOLUME_IMAGE 0x17
 #define EFI_SECTION_FREEFORM_SUBTYPE_GUID 0x18
 #define EFI_SECTION_RAW                   0x19

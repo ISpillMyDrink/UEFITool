@@ -1686,6 +1686,34 @@ TEST_CASE("EC firmware is detected in a region and in BIOS padding")
     CHECK(str(mecModel.info(mecPadding)).find("Vendor: Microchip") != std::string::npos);
 }
 
+TEST_CASE("A Compatibility16 option ROM reports its PCI identity")
+{
+    std::string rom(0x200, '\0');
+    rom[0] = 0x55;
+    rom[1] = (char)0xAA;
+    rom[2] = 1; // One 512-byte block
+    rom.replace(0x18, 4, "PCIR");
+    put(rom, 0x1C, 0x8086, 2);
+    put(rom, 0x1E, 0x1234, 2);
+    rom[0x25] = 0x00;
+    rom[0x26] = 0x03;
+    rom[0x27] = 0x02;
+    put(rom, 0x28, 1, 2);
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_COMPATIBILITY16, rom)))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex section = findItem(model, Types::Section, EFI_SECTION_COMPATIBILITY16);
+    REQUIRE(section.isValid());
+    const std::string info = str(model.info(section));
+    CHECK(info.find("Vendor ID: 8086h") != std::string::npos);
+    CHECK(info.find("Device ID: 1234h") != std::string::npos);
+    CHECK(info.find("Class code: 020300h") != std::string::npos);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
 TEST_CASE("An AMD image reports the PSP bootloader version and entry flags")
 {
     const UByteArray image = amdPspImage();

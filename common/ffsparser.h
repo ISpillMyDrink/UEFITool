@@ -364,6 +364,7 @@ private:
     USTATUS parseDepexSectionBody(const UModelIndex & index);
     USTATUS parseUiSectionBody(const UModelIndex & index);
     USTATUS parseRawSectionBody(const UModelIndex & index);
+    USTATUS parseCompatibility16SectionBody(const UModelIndex & index);
     USTATUS parseAcpiTableBody(const UModelIndex & index);
     USTATUS parseAcpiTable(const UByteArray & table, const UINT32 localOffset, const UModelIndex & parent,
                            UModelIndex & index);

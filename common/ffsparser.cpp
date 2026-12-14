@@ -6533,11 +6533,39 @@ USTATUS FfsParser::parseSectionBody(const UModelIndex & index)
         case EFI_SECTION_FIRMWARE_VOLUME_IMAGE: return parseRawArea(index);
         case EFI_SECTION_RAW:                   return parseRawSectionBody(index);
         // No parsing needed
-        case EFI_SECTION_COMPATIBILITY16:
+        case EFI_SECTION_COMPATIBILITY16: return parseCompatibility16SectionBody(index);
         case PHOENIX_SECTION_POSTCODE:
         case INSYDE_SECTION_POSTCODE:
         default:                          return U_SUCCESS;
     }
+}
+
+USTATUS FfsParser::parseCompatibility16SectionBody(const UModelIndex & index)
+{
+    const UByteArray body = model->body(index);
+    const ByteReader reader(body);
+    UINT16 signature = 0;
+    if (!reader.read(0, signature) || signature != 0xAA55)
+        return U_SUCCESS; // Legacy code without an option ROM header stays opaque
+
+    UINT8 sizeBlocks = 0;
+    (void)reader.read(2, sizeBlocks);
+    UString info =
+        usprintf("Type: Compatibility16 option ROM\nDeclared size: %Xh (%u)", sizeBlocks * 512, sizeBlocks * 512);
+    UINT32 pcir = 0;
+    if (reader.read(0x18, pcir) && pcir == EFI_COMPATIBILITY16_PCIR_SIGNATURE && body.size() >= 0x2A) {
+        UINT16 vendor = 0, device = 0, imageSize = 0;
+        (void)reader.read(0x1C, vendor);
+        (void)reader.read(0x1E, device);
+        (void)reader.read(0x28, imageSize);
+        const UINT32 classCode =
+            (UINT32)(UINT8)body[0x25] | ((UINT32)(UINT8)body[0x26] << 8) | ((UINT32)(UINT8)body[0x27] << 16);
+        info += usprintf("\nPCIR: present\nVendor ID: %04Xh\nDevice ID: %04Xh\nClass code: %06Xh"
+                         "\nImage size: %Xh (%u)",
+                         vendor, device, classCode, imageSize * 512, imageSize * 512);
+    }
+    model->addInfoLine(index, info);
+    return U_SUCCESS;
 }
 
 USTATUS FfsParser::parseCompressedSectionBody(const UModelIndex & index)
