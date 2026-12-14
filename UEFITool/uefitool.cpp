@@ -564,6 +564,7 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionLoadDefaultKeyDatabase, SIGNAL(triggered()), this, SLOT(loadDefaultKeyDatabase()));
     connect(ui->actionExportDiscoveredKeys, SIGNAL(triggered()), this, SLOT(exportDiscoveredKeys()));
     connect(ui->actionGenerateReport, SIGNAL(triggered()), this, SLOT(generateReport()));
+    connect(ui->actionIdentityInfo, SIGNAL(triggered()), this, SLOT(showIdentityInfo()));
     connect(ui->actionToggleBootGuardMarking, SIGNAL(toggled(bool)), this, SLOT(toggleBootGuardMarking(bool)));
     connect(ui->actionBruteForce, SIGNAL(triggered()), this, SLOT(bruteForceSearch()));
     connect(ui->actionCopyItemName, SIGNAL(triggered()), this, SLOT(copyItemName()));
@@ -706,6 +707,7 @@ void UEFITool::init()
     ui->actionInsertInto->setEnabled(false);
     ui->actionInsertBefore->setEnabled(false);
     ui->actionInsertAfter->setEnabled(false);
+    ui->actionIdentityInfo->setEnabled(false);
     ui->actionGoToBase->setEnabled(false);
     ui->actionGoToAddress->setEnabled(false);
     ui->actionExportDiscoveredKeys->setEnabled(false);
@@ -2657,6 +2659,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
 
     // Enable generateReport
     ui->actionGenerateReport->setEnabled(true);
+    ui->actionIdentityInfo->setEnabled(true);
 
     // Enable exporting the Boot Guard public keys the image has
     ui->actionExportDiscoveredKeys->setEnabled(!ffsParser->getPublicKeys().empty());
@@ -3437,6 +3440,78 @@ void UEFITool::generateReport()
             }
         }
     }
+}
+
+void UEFITool::showIdentityInfo()
+{
+    if (!model)
+        return;
+
+    const std::vector<IdentityField> fields = findIdentityFields(*model);
+    if (fields.empty()) {
+        QMessageBox::information(this, tr("Identity information"),
+                                 tr("No MSDM key, SMBIOS identity or GbE MAC was found in this image."),
+                                 QMessageBox::Ok);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Identity information"));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QTableWidget* table = new QTableWidget(&dialog);
+    table->setColumnCount(5);
+    table->setHorizontalHeaderLabels(
+        QStringList() << tr("Category") << tr("Name") << tr("Value") << tr("Offset") << tr("Source"));
+    table->setRowCount((int)fields.size());
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->horizontalHeader()->setStretchLastSection(true);
+
+    for (size_t i = 0; i < fields.size(); i++) {
+        UString source = model->name(fields[i].item);
+        if (!model->text(fields[i].item).isEmpty())
+            source += UString(" ") + model->text(fields[i].item);
+        const QStringList columns = QStringList()
+            << fields[i].category
+            << fields[i].name
+            << fields[i].value
+            << (fields[i].hasOffset ? usprintf("%08Xh", (UINT32)fields[i].offset) : tr("compressed"))
+            << source;
+        for (int j = 0; j < columns.size(); j++) {
+            table->setItem((int)i, j, new QTableWidgetItem(columns[j]));
+        }
+    }
+    fitTableColumns(table);
+    layout->addWidget(table);
+
+    QHBoxLayout* buttons = new QHBoxLayout;
+    QPushButton* copyValue = new QPushButton(tr("Copy value"), &dialog);
+    QPushButton* copyAll = new QPushButton(tr("Copy all"), &dialog);
+    QDialogButtonBox* close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(copyValue, &QPushButton::clicked, &dialog, [table] {
+        const int row = table->currentRow();
+        if (row >= 0 && table->item(row, 2))
+            QApplication::clipboard()->setText(table->item(row, 2)->text());
+    });
+    connect(copyAll, &QPushButton::clicked, &dialog, [table] {
+        QStringList lines;
+        for (int row = 0; row < table->rowCount(); row++) {
+            QStringList cells;
+            for (int column = 0; column < table->columnCount(); column++)
+                cells << (table->item(row, column) ? table->item(row, column)->text() : QString());
+            lines << cells.join(QStringLiteral("\t"));
+        }
+        QApplication::clipboard()->setText(lines.join(QStringLiteral("\n")));
+    });
+    buttons->addWidget(copyValue);
+    buttons->addWidget(copyAll);
+    buttons->addStretch();
+    buttons->addWidget(close);
+    layout->addLayout(buttons);
+    dialog.resize(900, 480);
+    dialog.exec();
 }
 
 void UEFITool::clearRecentlyOpenedFilesList()

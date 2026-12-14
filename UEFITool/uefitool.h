@@ -162,6 +162,7 @@ private slots:
     void exportDiscoveredKeys();
 
     void generateReport();
+    void showIdentityInfo();
 
     void hashCrc32();
     void hashSha1();

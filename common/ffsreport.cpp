@@ -63,6 +63,314 @@ std::vector<UString> FfsReport::generate(const std::vector<UModelIndex> & bruteF
     return report;
 }
 
+// Identity blocks: MSDM Windows keys, SMBIOS structures and GbE MAC addresses. They are small records inside
+// raw sections, padding or regions, so they are looked for in the leaves of the tree
+static void addIdentityField(std::vector<IdentityField> & fields, const UString & category, const UString & name,
+                             const UString & value, const UINT64 offset, const bool hasOffset,
+                             const UModelIndex & item)
+{
+    if (value.isEmpty())
+        return;
+    for (size_t i = 0; i < fields.size(); i++) {
+        if (fields[i].category == category
+            && fields[i].name == name
+            && fields[i].value == value
+            && fields[i].offset == offset)
+            return;
+    }
+    IdentityField field;
+    field.category = category;
+    field.name = name;
+    field.value = value;
+    field.offset = offset;
+    field.hasOffset = hasOffset;
+    field.item = item;
+    fields.push_back(field);
+}
+
+static UString smbiosString(const UByteArray & data, const UINT32 stringsStart, const UINT32 stringsEnd,
+                            const UINT8 index)
+{
+    if (index == 0)
+        return UString();
+    UINT32 position = stringsStart;
+    for (UINT8 current = 1; current < index; current++) {
+        while (position < stringsEnd && data[position] != 0)
+            position++;
+        if (position >= stringsEnd)
+            return UString();
+        position++;
+    }
+    const UINT32 start = position;
+    while (position < stringsEnd && data[position] != 0)
+        position++;
+    if (position == start)
+        return UString();
+    return uFromLatin1(data.constData() + start, position - start);
+}
+
+static UString smbiosUuid(const UByteArray & data, const UINT32 offset)
+{
+    const UINT8* b = reinterpret_cast<const UINT8*>(data.constData()) + offset;
+    return usprintf("%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                    (UINT32)b[0] | ((UINT32)b[1] << 8) | ((UINT32)b[2] << 16) | ((UINT32)b[3] << 24),
+                    (UINT32)b[4] | ((UINT32)b[5] << 8), (UINT32)b[6] | ((UINT32)b[7] << 8), b[8], b[9], b[10],
+                    b[11], b[12], b[13], b[14], b[15]);
+}
+
+// Parses the SMBIOS structures at a candidate offset, returning whether anything known was found
+static bool parseSmbiosStructures(const UByteArray & data, const UINT32 start, const UINT64 baseOffset,
+                                  const bool hasOffset, const UModelIndex & item,
+                                  std::vector<IdentityField> & fields, bool & sawType0, int & knownCount)
+{
+    UINT32 position = start;
+    sawType0 = false;
+    knownCount = 0;
+    while ((UINT64)position + 4 <= (UINT64)data.size()) {
+        const UINT8 type = (UINT8)data[position];
+        const UINT8 length = (UINT8)data[position + 1];
+        if (type == 0x7F)
+            break;
+        if (length < 4 || (UINT64)position + length > (UINT64)data.size())
+            break;
+
+        // The formatted area is followed by NUL-terminated strings and an empty string at the end
+        const UINT32 stringsStart = position + length;
+        UINT32 stringsEnd = stringsStart;
+        while ((UINT64)stringsEnd + 1 < (UINT64)data.size()
+               && !(data[stringsEnd] == 0 && data[stringsEnd + 1] == 0))
+            stringsEnd++;
+        if ((UINT64)stringsEnd + 1 >= (UINT64)data.size())
+            break;
+
+        const UINT64 structureOffset = baseOffset + position;
+        UString category;
+        if (type == 0 && length > 8) {
+            category = UString("BIOS");
+            addIdentityField(fields, category, UString("Vendor"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 4]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Version"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 5]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Release date"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 8]),
+                             structureOffset, hasOffset, item);
+            sawType0 = true;
+            knownCount++;
+        }
+        else if (type == 1 && length > 7) {
+            category = UString("System");
+            addIdentityField(fields, category, UString("Manufacturer"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 4]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Product"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 5]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Version"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 6]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Serial number"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 7]),
+                             structureOffset, hasOffset, item);
+            if (length >= 0x19)
+                addIdentityField(fields, category, UString("UUID"), smbiosUuid(data, position + 8),
+                                 structureOffset, hasOffset, item);
+            if (length > 0x19)
+                addIdentityField(fields, category, UString("SKU"),
+                                 smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 0x19]),
+                                 structureOffset, hasOffset, item);
+            if (length > 0x1A)
+                addIdentityField(fields, category, UString("Family"),
+                                 smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 0x1A]),
+                                 structureOffset, hasOffset, item);
+            knownCount++;
+        }
+        else if (type == 2 && length > 8) {
+            category = UString("Baseboard");
+            addIdentityField(fields, category, UString("Manufacturer"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 4]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Product"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 5]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Version"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 6]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Serial number"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 7]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Asset tag"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 8]),
+                             structureOffset, hasOffset, item);
+            knownCount++;
+        }
+        else if (type == 3 && length > 7) {
+            category = UString("Chassis");
+            addIdentityField(fields, category, UString("Manufacturer"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 4]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Version"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 5]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Serial number"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 6]),
+                             structureOffset, hasOffset, item);
+            addIdentityField(fields, category, UString("Asset tag"),
+                             smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 7]),
+                             structureOffset, hasOffset, item);
+            knownCount++;
+        }
+        else if (type == 11 && length > 4) {
+            const UINT8 count = (UINT8)data[position + 4];
+            for (UINT8 i = 1; i <= count; i++) {
+                const UString value = smbiosString(data, stringsStart, stringsEnd, i);
+                addIdentityField(fields, UString("OEM"), usprintf("OEM string %u", i), value, structureOffset,
+                                 hasOffset, item);
+            }
+            knownCount++;
+        }
+        position = stringsEnd + 2;
+    }
+    return knownCount > 0;
+}
+
+static bool mentionsSmbios(UString text)
+{
+    return text.contains("SMBIOS")
+        || text.contains("SMBios")
+        || text.contains("smbios")
+        || text.contains("DMI")
+        || text.contains("Dmi");
+}
+
+static void findSmbios(const TreeModel & model, const UModelIndex & item, const UByteArray & data,
+                       const UINT64 baseOffset, const bool hasOffset, std::vector<IdentityField> & fields)
+{
+    const bool namedSmbios = mentionsSmbios(model.name(item)) || mentionsSmbios(model.text(item));
+    bool found = false;
+    const char* anchors[] = { "_SM3_", "_SM_" };
+    for (size_t a = 0; a < sizeof(anchors) / sizeof(anchors[0]) && !found; a++) {
+        const UByteArray anchor(anchors[a], 5);
+        int position = data.indexOf(anchor);
+        while (position >= 0 && !found) {
+            // The structures usually follow the entry point directly, but a few blobs pad the gap
+            if ((UINT64)position + 7 > (UINT64)data.size()) {
+                position = data.indexOf(anchor, position + 1);
+                continue;
+            }
+            const UINT8 entryLength = (UINT8)data[position + (a == 0 ? 6 : 5)];
+            const UINT32 starts[] = { (UINT32)position + entryLength, (UINT32)position + 0x20,
+                                      (UINT32)position + 0x1F, (UINT32)position + 0x18 };
+            for (size_t s = 0; s < sizeof(starts) / sizeof(starts[0]) && !found; s++) {
+                bool sawType0 = false;
+                int known = 0;
+                if (starts[s] < (UINT32)data.size()
+                    && parseSmbiosStructures(data, starts[s], baseOffset, hasOffset, item, fields, sawType0,
+                                             known))
+                    found = true;
+            }
+            position = data.indexOf(anchor, position + 1);
+        }
+    }
+
+    // A file or section the GUID database names as SMBIOS may hold the structures without the entry point
+    if (!found && namedSmbios) {
+        for (UINT32 start = 0; start + 4 < (UINT32)data.size() && !found; start++) {
+            bool sawType0 = false;
+            int known = 0;
+            if (parseSmbiosStructures(data, start, baseOffset, hasOffset, item, fields, sawType0, known)
+                && sawType0
+                && known >= 2)
+                found = true;
+        }
+    }
+}
+
+static void findMsdm(const TreeModel & model, const UModelIndex & item, const UByteArray & data,
+                     const UINT64 baseOffset, const bool hasOffset, std::vector<IdentityField> & fields)
+{
+    (void)model;
+    const UByteArray signature("MSDM", 4);
+    int position = data.indexOf(signature);
+    while (position >= 0) {
+        // MSDM is a 55h-byte ACPI table; the product key is the 29 bytes at 38h
+        if ((UINT64)position + 0x55 <= (UINT64)data.size()
+            && (UINT8)data[position + 4] == 0x55
+            && (UINT8)data[position + 5] == 0
+            && (UINT8)data[position + 6] == 0
+            && (UINT8)data[position + 7] == 0) {
+            std::string key;
+            for (UINT32 i = 0; i < 29 && (UINT64)position + 0x38 + i < (UINT64)data.size(); i++) {
+                const UINT8 c = (UINT8)data[position + 0x38 + i];
+                if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+                    key += (char)c;
+            }
+            if (key.size() >= 25) {
+                key.resize(25);
+                std::string grouped;
+                for (size_t i = 0; i < key.size(); i++) {
+                    if (i && i % 5 == 0)
+                        grouped += '-';
+                    grouped += key[i];
+                }
+                addIdentityField(fields, UString("Windows"), UString("Product key (MSDM)"),
+                                 UString(grouped.c_str()), baseOffset + position + 0x38, hasOffset, item);
+            }
+        }
+        position = data.indexOf(signature, position + 1);
+    }
+}
+
+static void scanIdentityLeaves(const TreeModel & model, const UModelIndex & index,
+                               std::vector<IdentityField> & fields)
+{
+    if (!index.isValid())
+        return;
+    if (model.rowCount(index) == 0) {
+        const bool compressed = model.compressed(index);
+        const bool hasOffset = !compressed && (!index.parent().isValid() || !model.compressed(index.parent()));
+        const UINT64 baseOffset = hasOffset ? (UINT64)model.base(index) : 0;
+
+        // The whole item is scanned, not just its body: an MSDM or SMBIOS table the parser turned into an
+        // ACPI table keeps its signature in the header, and a raw section keeps it after the section header
+        const UByteArray data = compressed ? model.uncompressedData(index) : model.full(index);
+        if (!data.isEmpty()) {
+            findMsdm(model, index, data, baseOffset, hasOffset, fields);
+            findSmbios(model, index, data, baseOffset, hasOffset, fields);
+        }
+        if (compressed) {
+            const UByteArray uncompressed = model.uncompressedData(index);
+            if (!uncompressed.isEmpty() && uncompressed != data) {
+                findMsdm(model, index, uncompressed, 0, false, fields);
+                findSmbios(model, index, uncompressed, 0, false, fields);
+            }
+        }
+
+        // A GbE region starts with the MAC address, which is the identity a board transplant carries
+        if (model.type(index) == Types::Region
+            && model.subtype(index) == Subtypes::GbeRegion
+            && model.bodySize(index) >= 6) {
+            const UByteArray body = model.body(index);
+            const UINT8* mac = reinterpret_cast<const UINT8*>(body.constData());
+            addIdentityField(
+                fields, UString("Network"), UString("GbE MAC"),
+                usprintf("%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]),
+                baseOffset, hasOffset, index);
+        }
+    }
+    for (int i = 0; i < model.rowCount(index); i++)
+        scanIdentityLeaves(model, model.index(i, 0, index), fields);
+}
+
+std::vector<IdentityField> findIdentityFields(const TreeModel & model)
+{
+    std::vector<IdentityField> fields;
+    for (int i = 0; i < model.rowCount(); i++)
+        scanIdentityLeaves(model, model.index(i, 0), fields);
+    return fields;
+}
+
 // The columns before an item's name, which the tree and the list of finds share
 UString FfsReport::itemColumns(const UModelIndex & index)
 {

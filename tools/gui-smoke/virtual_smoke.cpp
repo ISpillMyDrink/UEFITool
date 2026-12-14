@@ -109,6 +109,8 @@ int main(int argc, char** argv)
     std::printf("hex patch button: %s\n", tool.findChild<QPushButton*>("hexApplyButton") ? "yes" : "no");
     QAction* replaceWithImage = tool.findChild<QAction*>("actionReplaceWithImage");
     std::printf("cross-image replace action: %s\n", replaceWithImage ? "yes" : "no");
+    QAction* identity = tool.findChild<QAction*>("actionIdentityInfo");
+    std::printf("identity information action: %s\n", identity ? "yes" : "no");
     QAction* insertInto = tool.findChild<QAction*>("actionInsertInto");
     QAction* insertBefore = tool.findChild<QAction*>("actionInsertBefore");
     QAction* insertAfter = tool.findChild<QAction*>("actionInsertAfter");

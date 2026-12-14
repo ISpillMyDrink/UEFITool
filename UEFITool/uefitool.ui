@@ -301,6 +301,7 @@
     <addaction name="actionVerifyImage"/>
     <addaction name="separator"/>
     <addaction name="actionGenerateReport"/>
+    <addaction name="actionIdentityInfo"/>
     <addaction name="separator"/>
     <addaction name="actionLoadGuidDatabase"/>
     <addaction name="actionLoadDefaultGuidDatabase"/>
@@ -957,6 +958,14 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Alt+R</string>
+   </property>
+  </action>
+  <action name="actionIdentityInfo">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>&amp;Identity information...</string>
    </property>
   </action>
   <action name="actionUnloadGuidDatabase">

@@ -94,6 +94,64 @@ static std::string compressedSection(const UByteArray & guid, const std::string 
     return section + compressed;
 }
 
+// A 55h-byte MSDM ACPI table with a 25-character product key
+static std::string msdmTable(const std::string & key)
+{
+    std::string table(0x55, '\0');
+    table.replace(0, 4, "MSDM");
+    put(table, 4, 0x55, 4);
+    table.replace(0x38, key.size(), key);
+    return table;
+}
+
+// The strings of an SMBIOS structure, each NUL-terminated and followed by the empty string
+static std::string smbiosStrings(const std::vector<std::string> & strings)
+{
+    std::string result;
+    for (size_t i = 0; i < strings.size(); i++)
+        result += strings[i] + std::string(1, '\0');
+    result += std::string(1, '\0');
+    return result;
+}
+
+// An SMBIOS entry point followed by type 0 and type 1 structures, which carry the identity strings
+static std::string smbiosBlob()
+{
+    std::string zero(0x1A, '\0');
+    zero[1] = 0x1A;
+    zero[4] = 1; // Vendor
+    zero[5] = 2; // Version
+    zero[8] = 3; // Release date
+    const std::string zeroStrings = smbiosStrings({ "VendorX", "VersionY", "DateZ" });
+
+    std::string one(0x1B, '\0');
+    one[0] = 1;
+    one[1] = 0x1B;
+    one[4] = 1; // Manufacturer
+    one[5] = 2; // Product
+    one[6] = 3; // Version
+    one[7] = 4; // Serial number
+    for (int i = 0; i < 16; i++)
+        one[8 + i] = (char)(0x10 + i);
+    one[0x19] = 5; // SKU
+    one[0x1A] = 6; // Family
+    const std::string oneStrings =
+        smbiosStrings({ "MfgX", "ProductX", "VersionZ", "Serial-X", "SKU-X", "Family-X" });
+
+    std::string terminator(4, '\0');
+    terminator[0] = 0x7F;
+    terminator[1] = 4;
+    const std::string terminatorStrings(2, '\0');
+
+    const std::string structures = zero + zeroStrings + one + oneStrings + terminator + terminatorStrings;
+    std::string entry(0x1F, '\0');
+    entry.replace(0, 4, "_SM_");
+    entry[5] = 0x1F;
+    entry.replace(0x10, 5, "_DMI_");
+    put(entry, 0x16, structures.size(), 2);
+    return entry + structures;
+}
+
 // A file with a GUID of 16 copies of one byte, a valid header checksum, no data checksum, and the state of a
 // valid file for erase polarity 1
 // An ACPI description table with a zero checksum, which the parser accepts as not set
@@ -1416,6 +1474,53 @@ TEST_CASE("A GZip GUIDed section is recompressed after an edit")
     REQUIRE(builtRaw.isValid());
     CHECK(builtModel.body(builtRaw) == replacement);
     CHECK(ParserInvariants(&builtModel).verify(built).empty());
+}
+
+TEST_CASE("Identity fields decode the MSDM key, SMBIOS data and GbE MAC")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        { ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM,
+                  ffsSection(EFI_SECTION_RAW, msdmTable("ABCDEFGHIJKLMNOPQRSTUVWXY"))),
+          ffsFile(0x33, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, smbiosBlob())) })));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const std::vector<IdentityField> fields = findIdentityFields(model);
+
+    std::string key;
+    std::string vendor;
+    std::string serial;
+    std::string uuid;
+    bool keyHasOffset = false;
+    for (size_t i = 0; i < fields.size(); i++) {
+        if (fields[i].category == "Windows" && fields[i].name == "Product key (MSDM)") {
+            key = str(fields[i].value);
+            keyHasOffset = fields[i].hasOffset && fields[i].offset > 0;
+        }
+        else if (fields[i].category == "BIOS" && fields[i].name == "Vendor")
+            vendor = str(fields[i].value);
+        else if (fields[i].category == "System" && fields[i].name == "Serial number")
+            serial = str(fields[i].value);
+        else if (fields[i].category == "System" && fields[i].name == "UUID")
+            uuid = str(fields[i].value);
+    }
+    CHECK(key == "ABCDE-FGHIJ-KLMNO-PQRST-UVWXY");
+    CHECK(keyHasOffset);
+    CHECK(vendor == "VendorX");
+    CHECK(serial == "Serial-X");
+    CHECK(uuid == "13121110-1514-1716-1819-1A1B1C1D1E1F");
+
+    const UByteArray gbeImage = toBytes(intelImageWithGbeRegion());
+    TreeModel gbeModel;
+    FfsParser gbeParser(&gbeModel);
+    REQUIRE(gbeParser.parse(gbeImage) == U_SUCCESS);
+    const std::vector<IdentityField> gbeFields = findIdentityFields(gbeModel);
+    bool macFound = false;
+    for (size_t i = 0; i < gbeFields.size(); i++)
+        if (gbeFields[i].category == "Network" && gbeFields[i].value == "00:11:22:33:44:55")
+            macFound = true;
+    CHECK(macFound);
 }
 
 TEST_CASE("A raw section holding several ACPI definition blocks parses all of them")
