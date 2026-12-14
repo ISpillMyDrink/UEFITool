@@ -224,6 +224,7 @@ private:
     bool bruteForceRequested;
     bool parsing;
     bool imageEdited;
+    bool virtualViewActive;
     QElapsedTimer progressTimer;
     BruteForceFindsDelegate* findsDelegate;
     QAction* repairGuideAction;
@@ -249,6 +250,7 @@ private:
     void parseImage(const QByteArray & buffer, const QString & path,
                     const UINT8 forcedType = FfsParser::ForcedParseAuto);
     void parseImageAs(const UINT8 forcedType);
+    UModelIndex activeHexViewIndex(bool & virtualItem);
 
     bool eventFilter(QObject* obj, QEvent* event);
     void dragEnterEvent(QDragEnterEvent* event);

@@ -75,6 +75,9 @@ void HexViewDialog::setItem(const UModelIndex & index, HexViewType type, const b
         case fullHexView:
             dialogTitle = UString("Hex view: ");
             hexdata = model->full(index);
+            // A derived virtual root has no bytes of its own, only the assembled image
+            if (hexdata.isEmpty())
+                hexdata = model->uncompressedData(index);
             break;
         case bodyHexView:
             dialogTitle = UString("Body hex view: ");
@@ -89,7 +92,6 @@ void HexViewDialog::setItem(const UModelIndex & index, HexViewType type, const b
     dialogTitle += itemText.isEmpty() ? itemName : itemName + " | " + itemText;
     setWindowTitle(dialogTitle);
     hexView->setData(hexdata);
-    hexView->setFont(QApplication::font());
     // setData replaces the bytes and drops the changes, so the button follows the new document
     applyButton->setEnabled(false);
 }

@@ -6,6 +6,10 @@
 #include <QCheckBox>
 #include <QSortFilterProxyModel>
 #include <QAction>
+#include <QDockWidget>
+#include <QFontMetricsF>
+#include <QHexView/model/qhexdocument.h>
+#include <QHexView/qhexview.h>
 #include <QMetaObject>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -78,6 +82,18 @@ static UModelIndex findFile(const TreeModel & model, const UModelIndex & parent)
     return UModelIndex();
 }
 
+static UModelIndex findType(const TreeModel & model, const UModelIndex & parent, const UINT8 type)
+{
+    if (parent.isValid() && model.type(parent) == type)
+        return parent;
+    for (int i = 0; i < model.rowCount(parent); i++) {
+        const UModelIndex found = findType(model, model.index(i, 0, parent), type);
+        if (found.isValid())
+            return found;
+    }
+    return UModelIndex();
+}
+
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
@@ -118,8 +134,12 @@ int main(int argc, char** argv)
     QAction* insertInto = tool.findChild<QAction*>("actionInsertInto");
     QAction* insertBefore = tool.findChild<QAction*>("actionInsertBefore");
     QAction* insertAfter = tool.findChild<QAction*>("actionInsertAfter");
+    QAction* hexAction = tool.findChild<QAction*>("actionHexView");
+    QAction* bodyHexAction = tool.findChild<QAction*>("actionBodyHexView");
     std::printf("insert actions: %s\n",
                 insertInto && insertBefore && insertAfter ? "yes" : "no");
+    QDockWidget* hexDock = tool.findChild<QDockWidget*>("hexViewDock");
+    QHexView* hexView = hexDock ? hexDock->findChild<QHexView*>() : nullptr;
     const QAbstractItemModel* model = virtualView->model();
     const int initialRoots = model->rowCount();
     std::printf("virtual roots: %d\n", initialRoots);
@@ -151,11 +171,52 @@ int main(int argc, char** argv)
                     info && info->toPlainText().contains("Read-only") ? "yes" : "no",
                     info && info->toPlainText().contains("Source blocks:") ? "yes" : "no");
 
+        if (proxy && hexView) {
+            const TreeModel* source = static_cast<const TreeModel*>(proxy->sourceModel());
+            const QModelIndex rootSource = proxy->mapToSource(model->index(0, 0));
+            const qint64 rootShown = hexView->hexDocument() ? hexView->hexDocument()->length() : 0;
+            std::printf("virtual root hex view: %lld of %u bytes, action enabled: %s\n",
+                        (long long)rootShown, source->fullSize(rootSource),
+                        hexAction && hexAction->isEnabled() ? "yes" : "no");
+
+            const UModelIndex fileSource = findType(*source, QModelIndex(), Types::File);
+            const QModelIndex fileProxy = proxy->mapFromSource(fileSource);
+            if (fileProxy.isValid()) {
+                virtualView->setCurrentIndex(fileProxy);
+                QCoreApplication::processEvents();
+                const qint64 shown = hexView->hexDocument() ? hexView->hexDocument()->length() : 0;
+                std::printf("virtual file hex view: %lld of %u bytes, body/hex actions: %s/%s\n",
+                            (long long)shown, source->fullSize(fileSource),
+                            bodyHexAction && bodyHexAction->isEnabled() ? "yes" : "no",
+                            hexAction && hexAction->isEnabled() ? "yes" : "no");
+            }
+
+            // Both the dock and the dialog hex views size their rows from font metrics
+            bool fontTracks = true;
+            const QList<QHexView*> hexViews = tool.findChildren<QHexView*>();
+            for (QHexView* view : hexViews) {
+                QFont largerFont = view->font();
+                largerFont.setPointSize(largerFont.pointSize() + 4);
+                view->setFont(largerFont);
+                QCoreApplication::processEvents();
+                fontTracks = fontTracks
+                    && qAbs(view->headerRect().height() - QFontMetricsF(largerFont).height()) < 0.5;
+            }
+            std::printf("hex line height follows font in %d views: %s\n", (int)hexViews.size(),
+                        fontTracks ? "yes" : "no");
+        }
+
         physical->setCurrentIndex(physical->model()->index(0, 0));
         QCoreApplication::processEvents();
         QAction* rebuild = tool.findChild<QAction*>("actionRebuild");
         std::printf("physical selection re-enables Rebuild: %s\n",
                     rebuild && rebuild->isEnabled() ? "yes" : "no");
+        if (hexView) {
+            const QModelIndex physicalRoot = physical->model()->index(0, 0);
+            const qint64 shown = hexView->hexDocument() ? hexView->hexDocument()->length() : 0;
+            std::printf("physical root hex view: %lld of %u bytes\n", (long long)shown,
+                        physicalModel->fullSize(physicalRoot));
+        }
         const UModelIndex file = findFile(*physicalModel, QModelIndex());
         if (file.isValid()) {
             physical->setCurrentIndex(file);

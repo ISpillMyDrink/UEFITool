@@ -402,6 +402,8 @@ UEFITool::UEFITool(QWidget* parent)
       markingEnabled(true),
       bruteForceRequested(false),
       parsing(false),
+      imageEdited(false),
+      virtualViewActive(false),
       repairGuideAction(NULL),
       repairGuideItemAction(NULL),
       virtualModel(NULL),
@@ -890,6 +892,7 @@ void UEFITool::populateUi(const QModelIndex & current)
         return;
     }
 
+    virtualViewActive = false;
     UINT8 type = model->type(current);
     UINT8 subtype = model->subtype(current);
 
@@ -1182,6 +1185,7 @@ void UEFITool::populateVirtualUi(const QModelIndex & current)
     if (!source.isValid()) {
         return;
     }
+    virtualViewActive = true;
 
     UModelIndex root = source;
     while (root.parent().isValid())
@@ -1204,6 +1208,16 @@ void UEFITool::populateVirtualUi(const QModelIndex & current)
                         " items inside it show the root source.");
     }
     ui->infoEdit->setPlainText(info);
+
+    // A derived root has no bytes of its own, only the assembled image in its uncompressed data
+    UByteArray hexData = virtualModel->full(source);
+    if (hexData.isEmpty())
+        hexData = virtualModel->uncompressedData(source);
+    selectedHexView.clearMetadata();
+    selectedHexView.setBackground(0, virtualModel->headerSize(source),
+                                  virtualModel->markingDarkMode() ? Qt::darkGreen : Qt::green);
+    selectedHexView.setData(hexData);
+    enableDock(ui->hexViewDock, true);
 
     // The Virtual view is read-only: no editing action applies while an item in it is selected
     ui->menuCapsuleActions->setEnabled(false);
@@ -1228,9 +1242,9 @@ void UEFITool::populateVirtualUi(const QModelIndex & current)
     ui->actionExtract->setEnabled(false);
     ui->actionExtractBody->setEnabled(false);
     ui->actionExtractUncompressed->setEnabled(false);
-    ui->actionHexView->setEnabled(false);
-    ui->actionBodyHexView->setEnabled(false);
-    ui->actionUncompressedHexView->setEnabled(false);
+    ui->actionHexView->setEnabled(!hexData.isEmpty());
+    ui->actionBodyHexView->setEnabled(!virtualModel->hasEmptyBody(source));
+    ui->actionUncompressedHexView->setEnabled(!virtualModel->hasEmptyUncompressedData(source));
     ui->actionGoToData->setEnabled(false);
     ui->actionCopyItemName->setEnabled(!virtualModel->name(source).isEmpty());
     ui->actionExpandItemRecursively->setEnabled(virtualModel->rowCount(source) > 0);
@@ -1312,6 +1326,13 @@ void UEFITool::virtualContextMenu(const QPoint & position)
         default:                               physicalMenu = ui->menuEntryActions; break;
     }
 
+    const bool hasFullData = !(virtualModel->hasEmptyHeader(source)
+                               && virtualModel->hasEmptyBody(source)
+                               && virtualModel->hasEmptyTail(source))
+        || !virtualModel->hasEmptyUncompressedData(source);
+    const bool hasBodyData = !virtualModel->hasEmptyBody(source);
+    const bool hasUncompressedData = !virtualModel->hasEmptyUncompressedData(source);
+
     QHash<QAction*, QAction*> originals;
     if (physicalMenu) {
         const QList<QAction*> actions = physicalMenu->actions();
@@ -1321,10 +1342,16 @@ void UEFITool::virtualContextMenu(const QPoint & position)
                 continue;
             }
             QAction* clone = menu.addAction(action->text());
-            const bool extraction = action == ui->actionExtract
+            bool enabled = action == ui->actionExtract
                 || action == ui->actionExtractBody
                 || action == ui->actionExtractUncompressed;
-            clone->setEnabled(extraction);
+            if (action == ui->actionHexView)
+                enabled = hasFullData;
+            else if (action == ui->actionBodyHexView)
+                enabled = hasBodyData;
+            else if (action == ui->actionUncompressedHexView)
+                enabled = hasUncompressedData;
+            clone->setEnabled(enabled);
             originals.insert(clone, action);
         }
     }
@@ -1361,6 +1388,12 @@ void UEFITool::virtualContextMenu(const QPoint & position)
         extractVirtualItem(EXTRACT_MODE_BODY);
     else if (original == ui->actionExtractUncompressed)
         extractVirtualItem(EXTRACT_MODE_UNCOMPRESSED);
+    else if (original == ui->actionHexView)
+        hexView();
+    else if (original == ui->actionBodyHexView)
+        bodyHexView();
+    else if (original == ui->actionUncompressedHexView)
+        uncompressedHexView();
 }
 
 void UEFITool::extractVirtualItem(const UINT8 mode)
@@ -1546,15 +1579,32 @@ void UEFITool::applyHexPatch(const QModelIndex & index, const UINT8 mode)
     scheduleVirtualRefresh();
 }
 
+// The item the hex actions open: the last selected tree, because the Virtual view is read-only but its items
+// still have bytes to show
+UModelIndex UEFITool::activeHexViewIndex(bool & virtualItem)
+{
+    virtualItem = false;
+    if (virtualViewActive && virtualTreeView && virtualProxy) {
+        const QModelIndex current = virtualTreeView->currentIndex();
+        if (current.isValid()) {
+            virtualItem = true;
+            return virtualProxy->mapToSource(current);
+        }
+    }
+    return ui->structureTreeView->selectionModel()->currentIndex();
+}
+
 void UEFITool::hexView()
 {
-    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    bool virtualItem = false;
+    const QModelIndex index = activeHexViewIndex(virtualItem);
     if (!index.isValid())
         return;
 
-    const UINT8 type = model->type(index);
-    const bool canPatch =
-        type == Types::Volume || type == Types::File || type == Types::Section || type == Types::Region;
+    const TreeModel* indexModel = static_cast<const TreeModel*>(index.model());
+    const UINT8 type = indexModel->type(index);
+    const bool canPatch = !virtualItem
+        && (type == Types::Volume || type == Types::File || type == Types::Section || type == Types::Region);
     hexViewDialog->setItem(index, HexViewDialog::HexViewType::fullHexView, canPatch);
     if (hexViewDialog->exec() == QDialog::Accepted && hexViewDialog->patchApplied())
         applyHexPatch(index, hexViewDialog->patchMode());
@@ -1562,12 +1612,14 @@ void UEFITool::hexView()
 
 void UEFITool::bodyHexView()
 {
-    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    bool virtualItem = false;
+    const QModelIndex index = activeHexViewIndex(virtualItem);
     if (!index.isValid())
         return;
 
-    const UINT8 type = model->type(index);
-    const bool canPatch = type == Types::Volume || type == Types::File || type == Types::Section;
+    const TreeModel* indexModel = static_cast<const TreeModel*>(index.model());
+    const UINT8 type = indexModel->type(index);
+    const bool canPatch = !virtualItem && (type == Types::Volume || type == Types::File || type == Types::Section);
     hexViewDialog->setItem(index, HexViewDialog::HexViewType::bodyHexView, canPatch);
     if (hexViewDialog->exec() == QDialog::Accepted && hexViewDialog->patchApplied())
         applyHexPatch(index, hexViewDialog->patchMode());
@@ -1575,7 +1627,8 @@ void UEFITool::bodyHexView()
 
 void UEFITool::uncompressedHexView()
 {
-    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    bool virtualItem = false;
+    const QModelIndex index = activeHexViewIndex(virtualItem);
     if (!index.isValid())
         return;
 
@@ -3336,6 +3389,7 @@ void UEFITool::readSettings()
     QFont hexFont = currentFont;
     hexFont.setStretch(QFont::SemiCondensed);
     selectedHexView.setFont(hexFont);
+    hexViewDialog->setFont(hexFont);
 
     // Update recent files list in menu
     updateRecentFilesMenu();
