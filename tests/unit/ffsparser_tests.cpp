@@ -25,6 +25,7 @@
 #include "../../common/meparser.h"
 #include "../../common/parserinvariants.h"
 #include "../../common/treemodel.h"
+#include "../../common/utility.h"
 #include "../../common/types.h"
 #include "../../common/Tiano/EfiTianoCompress.h"
 #include "../../common/LZMA/LzmaCompress.h"
@@ -158,6 +159,33 @@ static void putArray(UByteArray & bytes, const size_t offset, const UINT64 value
 {
     for (size_t i = 0; i < size; i++)
         bytes[(int)(offset + i)] = (char)((value >> (8 * i)) & 0xFF);
+}
+
+// A minimal AMD ROM whose PSP directory has one writable bootloader entry with a $PS1 version header
+static UByteArray amdPspImage()
+{
+    std::string image(0x40000, '\xFF');
+    put(image, 0x20000, 0x55AA55AA, 4);
+    put(image, 0x20010, 0xFFFC0000 + 0x21000, 4);
+
+    std::string table("$PSP", 4);
+    table += std::string(12, '\0'); // checksum, one entry, reserved
+    put(table, 8, 1, 4);
+    std::string entry(16, '\0');
+    entry[0] = 1;          // PSP bootloader
+    put(entry, 2, 0x4, 2); // writable
+    put(entry, 4, 0x100, 4);
+    put(entry, 8, 0xFFFC0000 + 0x22000, 8);
+    table += entry;
+    put(table, 4, fletcher32(toBytes(table).mid(8)), 4);
+    image.replace(0x21000, table.size(), table);
+
+    std::string header(0x100, '\0');
+    header.replace(0x10, 4, "$PS1");
+    put(header, 0x60, 0x00080174, 4); // version bytes 74 01 08 00
+    put(header, 0x6C, 0x100, 4);
+    image.replace(0x22000, header.size(), header);
+    return toBytes(image);
 }
 
 // The chunk index of the CSE file system, used to build a one-page MFS for the state test
@@ -1656,6 +1684,22 @@ TEST_CASE("EC firmware is detected in a region and in BIOS padding")
     REQUIRE(mecPadding.isValid());
     CHECK(mecModel.name(mecPadding) == "Microchip EC firmware");
     CHECK(str(mecModel.info(mecPadding)).find("Vendor: Microchip") != std::string::npos);
+}
+
+TEST_CASE("An AMD image reports the PSP bootloader version and entry flags")
+{
+    const UByteArray image = amdPspImage();
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.type(root) == Types::Image);
+    CHECK(model.subtype(root) == Subtypes::AmdImage);
+    const std::string info = str(model.info(root));
+    CHECK(info.find("PSP version: 0.8.1.116") != std::string::npos);
+    CHECK(info.find("PSP entries: 1 (1 writable)") != std::string::npos);
+    CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
 TEST_CASE("ME file system state comes from the MFS low-level file IDs")

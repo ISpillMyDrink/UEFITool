@@ -176,6 +176,9 @@ USTATUS FfsParser::parseInternal(const UByteArray & buffer, const UINT8 forcedTy
     fitPointer = 0;
     indexesAddressDiffs.clear();
     pspFilesList.clear();
+    pspVersion = UString();
+    pspEntryCount = 0;
+    pspWritableCount = 0;
     protectedRegionsBase = 0;
     securityInfo = "";
     protectedRanges.clear();
@@ -10807,6 +10810,24 @@ USTATUS FfsParser::pspParsePSPEntries(const UByteArray & amdImage, const UINT32 
 
         const UString fileName = pspFileName(e.Type);
         const UINT32 fileOffset = pspFileOffset(amdImage, offset, offset, dirMode, e.Size, e.AddressMode);
+        if (!probe) {
+            pspEntryCount++;
+            if (e.Writable)
+                pspWritableCount++;
+            // A $PS1 file header has the firmware version as four bytes at 60h, most significant first
+            const ByteReader fileReader(amdImage);
+            UINT32 fileSignature = 0;
+            UINT32 version = 0;
+            if (fileOffset != UINT32_MAX
+                && fileReader.read(fileOffset + AMD_PSP_FILE_HEADER_SIGNATURE_OFFSET, fileSignature)
+                && fileSignature == AMD_PSP_FILE_HEADER_SIGNATURE
+                && fileReader.read(fileOffset + AMD_PSP_FILE_VERSION_OFFSET, version)) {
+                const UString fileVersion = usprintf("%u.%u.%u.%u", (version >> 24) & 0xFF, (version >> 16) & 0xFF,
+                                                     (version >> 8) & 0xFF, version & 0xFF);
+                if (e.Type == AMD_FW_PSP_BOOTLOADER || pspVersion.isEmpty())
+                    pspVersion = fileVersion;
+            }
+        }
         // Add PSP table entry image tree item
         UModelIndex childIndex;
         if (!probe) {
@@ -11599,6 +11620,9 @@ USTATUS FfsParser::parseAMDImage(const UByteArray & amdImage, const UINT32 local
     // structures of a ROM are parsed, the early one at 1000h of an AM5 ROM after the main one.
     static const UINT32 earlyEfsOffset = 0x1000;
     static const UINT32 pageSize = 0x1000000;
+    pspVersion = UString();
+    pspEntryCount = 0;
+    pspWritableCount = 0;
     const UINT32 romSizeMax = 2 * pageSize;
     const UINT32 imageSize = (UINT32)amdImage.size();
     const UINT32 efsSignature = AMD_EMBEDDED_FIRMWARE_SIGNATURE;
@@ -11750,6 +11774,11 @@ USTATUS FfsParser::parseAMDImage(const UByteArray & amdImage, const UINT32 local
         imageBase = model->base(amdIndex);
         parseAmdRawAreas(amdIndex, false);
     }
+
+    if (!pspVersion.isEmpty())
+        model->addInfoLine(amdIndex, UString("PSP version: ") + pspVersion);
+    if (pspEntryCount > 0)
+        model->addInfoLine(amdIndex, usprintf("PSP entries: %u (%u writable)", pspEntryCount, pspWritableCount));
 
     pspFilesList.clear();
 

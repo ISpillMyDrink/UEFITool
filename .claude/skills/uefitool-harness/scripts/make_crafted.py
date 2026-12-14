@@ -214,6 +214,25 @@ def fletcher32(b):
     return (c1 << 16) | c0
 
 
+def amd_psp_bootloader_version():
+    """An AMD ROM with a PSP directory holding one writable bootloader entry whose $PS1 header carries version
+    0.8.1.74, so the image-level PSP version and entry flags are pinned down."""
+    rom_base, efs, psp, files = 0xFFFC0000, 0x20000, 0x21000, 0x22000
+    b = bytearray(b'\xff' * 0x40000)
+    struct.pack_into('<4I', b, efs, 0x55AA55AA, 0, 0, 0)
+    struct.pack_into('<I', b, efs + 0x10, rom_base + psp)
+    table = bytearray(b'$PSP' + struct.pack('<III', 0, 1, 0))
+    table += struct.pack('<BBHIQ', 1, 0, 0x4, 0x100, rom_base + files)
+    struct.pack_into('<I', table, 4, fletcher32(bytes(table[8:])))
+    b[psp:psp + len(table)] = table
+    header = bytearray(0x100)
+    header[0x10:0x14] = b'$PS1'
+    struct.pack_into('<I', header, 0x60, (0 << 24) | (8 << 16) | (1 << 8) | 0x74)
+    struct.pack_into('<I', header, 0x6C, 0x100)
+    b[files:files + 0x100] = header
+    return bytes(b)
+
+
 def amd_every_entry_type():
     """A 256 KB AMD ROM whose PSP and BIOS directories have an entry of every type, 00h to FFh, each with a
     16-byte file of its own, and a last 48h entry whose valid ISH table points to no directory. PSP entries from
@@ -960,6 +979,7 @@ def builders(corpus):
         'crafted-cpd-short-module-attributes.bin': cpd_short_module_attributes,
         'crafted-cpd-unknown-header-version.bin': cpd_unknown_header_version,
         'crafted-ifwi16-partition-size-wrap.bin': ifwi16_partition_size_wrap,
+        'crafted-amd-psp-bootloader-version.bin': amd_psp_bootloader_version,
         'crafted-amd-every-entry-type.bin': amd_every_entry_type,
         'crafted-short-section-headers.bin': short_section_headers,
         'crafted-compressed-vtf-after-real-one.bin': compressed_vtf_after_real_one,

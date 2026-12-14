@@ -228,6 +228,9 @@ private:
     std::vector<PSP_FILE_SPEC> pspFilesList;
     std::vector<std::pair<UINT32, UINT32>> amdVolumeRanges;
     std::vector<PSP_FILE_ITEM> pspDeferredFiles;
+    UString pspVersion;
+    UINT32 pspEntryCount;
+    UINT32 pspWritableCount;
     UString securityInfo;
 
     std::vector<PROTECTED_RANGE> protectedRanges;
