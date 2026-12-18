@@ -18,7 +18,9 @@ brotli = static_library('brotli',
 lzma = static_library('lzma',
   sources: [
     'third-party/LZMA/LzmaDecompress.c',
+    'third-party/LZMA/SDK/C/Bra.c',
     'third-party/LZMA/SDK/C/Bra86.c',
+    'third-party/LZMA/SDK/C/CpuArch.c',
     'third-party/LZMA/SDK/C/LzmaDec.c',
   ],
 )
