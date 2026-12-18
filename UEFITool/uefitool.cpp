@@ -757,6 +757,8 @@ void UEFITool::init()
     ffsFinder = new FfsFinder(model);
     delete ffsOps;
     ffsOps = new FfsOperations(model);
+    delete ffsBuilder;
+    ffsBuilder = new FfsBuilder(model);
     delete ffsReport;
     ffsReport = new FfsReport(model);
 
@@ -2106,7 +2108,6 @@ void UEFITool::extract(const UINT8 mode)
                     path =
                         QFileDialog::getSaveFileName(this, tr("Save section body to volume file"), name + ".vol",
                                                      tr("Volume files (*.vol *.bin);;All files (*)"));
-                    break;
                 }
                 else if (subtype == EFI_SECTION_PE32
                          || subtype == EFI_SECTION_TE
@@ -2115,8 +2116,12 @@ void UEFITool::extract(const UINT8 mode)
                     path = QFileDialog::getSaveFileName(this, tr("Save section body to EFI executable file"),
                                                         name + ".efi",
                                                         tr("EFI executable files (*.efi *.bin);;All files (*)"));
-                    break;
                 }
+                else {
+                    path = QFileDialog::getSaveFileName(this, tr("Save object body to file"), name + ".bin",
+                                                        tr("Binary files (*.bin);;All files (*)"));
+                }
+                break;
             default:
                 path = QFileDialog::getSaveFileName(this, tr("Save object body to file"), name + ".bin",
                                                     tr("Binary files (*.bin);;All files (*)"));
