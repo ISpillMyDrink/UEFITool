@@ -220,6 +220,10 @@ public:
     UINT8 marking(const UModelIndex & index) const;
     void setMarking(const UModelIndex & index, const UINT8 marking);
 
+    // A badge for the Virtual view: derived view, changed by a rebuild, or a physical item
+    UINT8 viewState(const UModelIndex & index) const;
+    void setViewState(const UModelIndex & index, const UINT8 state);
+
     UByteArray full(const UModelIndex & index) const;
     UINT32 fullSize(const UModelIndex & index) const;
 

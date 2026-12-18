@@ -94,6 +94,47 @@ TEST_CASE("An AMI BIOS Guard PFAT update holds its block, script and data")
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
+static std::string biosGuardBlockData(const std::string & data)
+{
+    const std::string script(8, 's');
+    std::string header(INTEL_BIOS_GUARD_HEADER_SIZE, '\0');
+    put(header, 0, 1, 2);
+    put(header, 0x18, 1, 2);
+    put(header, 0x1C, script.size(), 4);
+    put(header, 0x20, data.size(), 4);
+    return header + script + data;
+}
+
+TEST_CASE("A PFAT update assembles its primary files into the full SPI image as a derived view")
+{
+    const std::string title(AMI_PFAT_HEADER_TEXT.constData(), AMI_PFAT_HEADER_TEXT.size());
+    const std::string text = title + "\n0 0 1;DESC\n0 0 1;BIOS\n";
+    const size_t headerSize = sizeof(AMI_PFAT_HEADER) + text.size();
+    std::string descriptor(0x80000, '\0');
+    descriptor.replace(0x10, 4, "\x5A\xA5\xF0\x0F", 4);
+    const std::string bios(0x80000, 'B');
+    std::string file(headerSize, '\0');
+    put(file, 0, headerSize, 4);
+    file.replace(8, 8, "_AMIPFAT");
+    file.replace(sizeof(AMI_PFAT_HEADER), text.size(), text);
+    file += biosGuardBlockData(descriptor) + biosGuardBlockData(bios);
+
+    const UByteArray image = toBytes(file);
+    TreeModel model;
+    FfsParser parser(&model);
+    parser.setVirtualViews(true);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex full = firstItem(model, Types::Image);
+    REQUIRE(full.isValid());
+    CHECK(model.subtype(full) == Subtypes::VirtualImage);
+    CHECK(model.name(full) == UString("Full SPI image"));
+    CHECK(model.compressed(full));
+    CHECK(model.hasEmptyBody(full));
+    const std::string expected = descriptor + bios;
+    CHECK(model.uncompressedData(full) == UByteArray(expected.data(), (int)expected.size()));
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
 TEST_CASE("An AMI UCP update holds its module, and a module with equal sizes is raw")
 {
     const size_t containerHeader = UCP_MODULE_HEADER_SIZE;

@@ -62,6 +62,11 @@ public:
     void setBruteForce(const bool enabled) { context.bruteForce = enabled; }
     bool getBruteForce() const { return context.bruteForce; }
 
+    // Virtual views are flashable images assembled from a physical container, such as a PFAT full SPI image.
+    // They are off by default, because they have no bytes in the image; the GUI builds them in its Virtual view
+    void setVirtualViews(const bool enabled) { context.virtualViews = enabled; }
+    bool getVirtualViews() const { return context.virtualViews; }
+
     // Without the parsers of data that isn't UEFI PI, only UEFI PI and what leads to it are parsed: capsules,
     // image layouts and the formats that hold volumes. ME firmware, NVRAM, raw files and the other formats stay
     // whole. UEFIFind turns them off unless a search is deep, as most look for a file, not for a part of it

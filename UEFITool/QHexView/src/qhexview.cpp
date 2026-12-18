@@ -1701,6 +1701,17 @@ bool QHexView::event(QEvent* e) {
     return QAbstractScrollArea::event(e);
 }
 
+void QHexView::changeEvent(QEvent* e) {
+    QAbstractScrollArea::changeEvent(e);
+
+    // The byte grid is sized from the metrics captured at construction, so a later setFont must refresh them or
+    // the rows keep the old height and the text overlaps
+    if(e->type() == QEvent::FontChange) {
+        m_fontmetrics = QFontMetricsF(this->font());
+        this->checkAndUpdate(true);
+    }
+}
+
 void QHexView::showEvent(QShowEvent* e) {
     QAbstractScrollArea::showEvent(e);
     this->checkAndUpdate(true);

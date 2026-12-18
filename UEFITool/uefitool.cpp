@@ -34,12 +34,25 @@
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHash>
+#include <QItemSelection>
 #include <QLabel>
+#include <QPersistentModelIndex>
 #include <QProxyStyle>
 #include <QPushButton>
+#include <QSignalBlocker>
+#include <QSortFilterProxyModel>
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
+#include <map>
 
+const int VIRTUAL_SPLITTER_PHYSICAL_STRETCH = 3;
+const int VIRTUAL_SPLITTER_VIRTUAL_STRETCH = 2;
+const int VIRTUAL_SPLITTER_PHYSICAL_WIDTH = 600;
+const int VIRTUAL_SPLITTER_VIRTUAL_WIDTH = 400;
+const int VIRTUAL_SPLITTER_HANDLE_WIDTH = 6;
+const int VIRTUAL_REFRESH_INTERVAL = 300;
+const int TREE_COLUMN_COUNT = 5;
 const int MIN_WINDOW_WIDTH = 1000;
 const int MIN_WINDOW_HEIGHT = 640;
 const int INFO_DOCK_MIN_WIDTH = 240;
@@ -101,6 +114,43 @@ static void resizeTableColumns(QTableWidget* table)
     table->horizontalHeader()->setStretchLastSection(false);
     table->horizontalHeader()->setStretchLastSection(true);
 }
+
+// The Virtual tree can hide items that a rebuild did not change. An item is kept when it or a descendant is
+// derived or changed, so the paths to changes stay visible
+class VirtualFilterProxyModel : public QSortFilterProxyModel {
+public:
+    explicit VirtualFilterProxyModel(QObject* parent = 0) : QSortFilterProxyModel(parent), onlyChanges(false) { }
+
+    void setOnlyChanges(const bool enabled)
+    {
+        onlyChanges = enabled;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+        beginFilterChange();
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+        invalidateFilter();
+#endif
+    }
+
+protected:
+    bool filterAcceptsRow(int sourceRow, const QModelIndex & sourceParent) const override
+    {
+        if (!onlyChanges)
+            return true;
+        const QModelIndex index = sourceModel()->index(sourceRow, 0, sourceParent);
+        const TreeModel* tree = static_cast<const TreeModel*>(sourceModel());
+        if (tree && tree->viewState(index) != ViewStatePhysical)
+            return true;
+        for (int i = 0; i < sourceModel()->rowCount(index); i++) {
+            if (filterAcceptsRow(i, index))
+                return true;
+        }
+        return false;
+    }
+
+private:
+    bool onlyChanges;
+};
 
 static int countKeptItems(const TreeModel* tree, const QModelIndex & index)
 {
@@ -165,6 +215,181 @@ static void collectProtectedEdits(const TreeModel* tree, const QModelIndex & ind
         collectProtectedEdits(tree, tree->index(i, 0, index), names);
 }
 
+static bool hasItemType(const TreeModel & tree, const UModelIndex & index, const UINT8 type)
+{
+    if (index.isValid() && tree.type(index) == type)
+        return true;
+    for (int i = 0; i < tree.rowCount(index); i++) {
+        if (hasItemType(tree, tree.index(i, 0, index), type))
+            return true;
+    }
+    return false;
+}
+
+struct FlashableImage {
+    UByteArray data;
+    UModelIndex index;
+    bool derived;
+    UString details;
+};
+
+// A flashable image is a parsed Image item. A Virtual image has its bytes in uncompressed data; the images
+// parsed inside it are its contents, not separate flashable images
+static void collectFlashableImages(const TreeModel & model, const UModelIndex & index,
+                                   std::vector<FlashableImage> & images)
+{
+    if (index.isValid() && model.type(index) == Types::Image) {
+        FlashableImage image;
+        image.index = index;
+        image.derived = model.subtype(index) == Subtypes::VirtualImage;
+        image.data = image.derived ? model.uncompressedData(index) : model.body(index);
+        image.details = model.info(index);
+        if (!image.data.isEmpty()) {
+            images.push_back(image);
+            return;
+        }
+    }
+
+    // An Insyde iFlash image is a Capsule item without parsed children; its body is the flashable image
+    if (index.isValid()
+        && model.type(index) == Types::Capsule
+        && model.subtype(index) == Subtypes::InsydeIflashCapsule
+        && model.rowCount(index) == 0) {
+        FlashableImage image;
+        image.index = index;
+        image.derived = false;
+        image.data = model.body(index);
+        if (!image.data.isEmpty()) {
+            images.push_back(image);
+            return;
+        }
+    }
+    for (int i = 0; i < model.rowCount(index); i++)
+        collectFlashableImages(model, model.index(i, 0, index), images);
+}
+
+static bool modelHasActions(const TreeModel & model, const UModelIndex & index)
+{
+    if (index.isValid() && model.action(index) != Actions::NoAction)
+        return true;
+    for (int i = 0; i < model.rowCount(index); i++) {
+        if (modelHasActions(model, model.index(i, 0, index)))
+            return true;
+    }
+    return false;
+}
+
+static UString itemPathKey(const TreeModel & model, const UModelIndex & index, const UString & parentPath)
+{
+    UString key = parentPath;
+    key += usprintf("%u/%u/", model.type(index), model.subtype(index));
+    // The text can hold an address that changes with the rebuild, so identity is the type, subtype, name and
+    // the order among identical siblings
+    key += model.name(index);
+    return key;
+}
+
+static bool itemHasBase(const TreeModel & model, const UModelIndex & index)
+{
+    return !model.compressed(index) || (index.parent().isValid() && !model.compressed(index.parent()));
+}
+
+static UString itemBaseKey(const TreeModel & model, const UModelIndex & index)
+{
+    return usprintf("%08X/%u/%u/", model.base(index), model.type(index), model.subtype(index)) + model.name(index);
+}
+
+static void indexItemsByBase(const TreeModel & model, const UModelIndex & index,
+                             std::map<UString, UByteArray> & items)
+{
+    if (index.isValid() && itemHasBase(model, index)) {
+        UString key = itemBaseKey(model, index);
+        UString unique = key;
+        for (int n = 1; items.find(unique) != items.end(); n++)
+            unique = key + usprintf("#%d", n);
+        items[unique] = model.full(index);
+    }
+    for (int i = 0; i < model.rowCount(index); i++)
+        indexItemsByBase(model, model.index(i, 0, index), items);
+}
+
+static void indexItems(const TreeModel & model, const UModelIndex & index, const UString & path,
+                       std::map<UString, UByteArray> & items)
+{
+    UString key = itemPathKey(model, index, path);
+    UString unique = key;
+    for (int n = 1; items.find(unique) != items.end(); n++)
+        unique = key + usprintf("#%d", n);
+    items[unique] = model.full(index);
+    for (int i = 0; i < model.rowCount(index); i++)
+        indexItems(model, model.index(i, 0, index), unique, items);
+}
+
+static void setViewStateRecursive(TreeModel & model, const UModelIndex & index, const UINT8 state)
+{
+    model.setViewState(index, state);
+    for (int i = 0; i < model.rowCount(index); i++)
+        setViewStateRecursive(model, model.index(i, 0, index), state);
+}
+
+static void markVirtualState(const TreeModel & physical, const UModelIndex & physicalRoot,
+                             TreeModel & virtualModel, const UModelIndex & virtualRoot, const bool derived)
+{
+    if (derived || !physicalRoot.isValid()) {
+        setViewStateRecursive(virtualModel, virtualRoot, ViewStateDerived);
+        return;
+    }
+
+    // Items with a physical base are matched by it, so rebuilt offsets do not turn every item into a change;
+    // compressed descendants, which have no base, use the path
+    std::map<UString, UByteArray> physicalByBase;
+    indexItemsByBase(physical, physicalRoot, physicalByBase);
+    std::map<UString, UByteArray> physicalByPath;
+    indexItems(physical, physicalRoot, UString(), physicalByPath);
+
+    std::vector<std::pair<UString, UModelIndex>> pending;
+    pending.push_back(std::make_pair(UString(), virtualRoot));
+    while (!pending.empty()) {
+        const std::pair<UString, UModelIndex> current = pending.back();
+        pending.pop_back();
+        const UModelIndex virtualIndex = current.second;
+        bool found = false;
+        bool equal = false;
+        if (itemHasBase(virtualModel, virtualIndex)) {
+            const UString key = itemBaseKey(virtualModel, virtualIndex);
+            const std::map<UString, UByteArray>::const_iterator byBase = physicalByBase.find(key);
+            if (byBase != physicalByBase.end()) {
+                found = true;
+                equal = byBase->second == virtualModel.full(virtualIndex);
+            }
+        }
+        if (!found) {
+            const UString key = itemPathKey(virtualModel, virtualIndex, current.first);
+            const std::map<UString, UByteArray>::const_iterator byPath = physicalByPath.find(key);
+            found = byPath != physicalByPath.end();
+            equal = found && byPath->second == virtualModel.full(virtualIndex);
+        }
+        if (!found || !equal)
+            virtualModel.setViewState(virtualIndex, ViewStateChanged);
+        const UString path = itemPathKey(virtualModel, virtualIndex, current.first);
+        for (int i = 0; i < virtualModel.rowCount(virtualIndex); i++)
+            pending.push_back(std::make_pair(path, virtualModel.index(i, 0, virtualIndex)));
+    }
+}
+
+static UModelIndex findFirstItem(const TreeModel & model, const UModelIndex & index, const UINT8 type,
+                                 const UINT8 subtype)
+{
+    if (index.isValid() && model.type(index) == type && model.subtype(index) == subtype)
+        return index;
+    for (int i = 0; i < model.rowCount(index); i++) {
+        const UModelIndex found = findFirstItem(model, model.index(i, 0, index), type, subtype);
+        if (found.isValid())
+            return found;
+    }
+    return UModelIndex();
+}
+
 // A click on a column's header sorts the rows by it, and a second click the other way. The view's own sorting
 // isn't used, as it sorts the rows when it is turned on, so a table filled anew keeps the order of its source
 static void sortOnHeaderClick(QTableWidget* table)
@@ -187,7 +412,14 @@ UEFITool::UEFITool(QWidget* parent)
       bruteForceRequested(false),
       parsing(false),
       imageEdited(false),
-      statusSummaryLabel(NULL)
+      virtualViewActive(false),
+      statusSummaryLabel(NULL),
+      virtualModel(NULL),
+      virtualParser(NULL),
+      virtualTreeView(NULL),
+      virtualOnlyChanges(NULL),
+      virtualSplitter(NULL),
+      virtualProxy(NULL)
 {
     clipboard = QApplication::clipboard();
 
@@ -208,6 +440,73 @@ UEFITool::UEFITool(QWidget* parent)
                                        ui->bruteForceDock,     ui->builderMessagesDock };
     for (size_t i = 0; i < sizeof(toggleableDocks) / sizeof(toggleableDocks[0]); i++)
         docksMenu->addAction(toggleableDocks[i]->toggleViewAction());
+
+    // The Structure dock is split into the physical image and a read-only view of the rebuilt image and its
+    // derived flashable views. The split is made here, so the existing dock layout and its saved state stay
+    QVBoxLayout* structureLayout = qobject_cast<QVBoxLayout*>(ui->structureTreeWidgetContents->layout());
+    if (structureLayout) {
+        structureLayout->removeWidget(ui->structureTreeView);
+        virtualSplitter = new QSplitter(Qt::Horizontal, ui->structureTreeWidgetContents);
+
+        QWidget* physicalPane = new QWidget(virtualSplitter);
+        QVBoxLayout* physicalLayout = new QVBoxLayout(physicalPane);
+        physicalLayout->setContentsMargins(0, 0, 0, 0);
+        physicalLayout->addWidget(new QLabel(tr("Physical image"), physicalPane));
+        physicalLayout->addWidget(ui->structureTreeView);
+
+        QWidget* virtualPane = new QWidget(virtualSplitter);
+        QVBoxLayout* virtualLayout = new QVBoxLayout(virtualPane);
+        virtualLayout->setContentsMargins(0, 0, 0, 0);
+        virtualLayout->addWidget(new QLabel(tr("Virtual result (read-only)"), virtualPane));
+
+        QHBoxLayout* virtualControls = new QHBoxLayout;
+        virtualOnlyChanges = new QCheckBox(tr("Only changes"), virtualPane);
+        virtualOnlyChanges->setObjectName("virtualOnlyChanges");
+        virtualControls->addWidget(virtualOnlyChanges);
+        virtualControls->addStretch();
+        virtualLayout->addLayout(virtualControls);
+
+        virtualTreeView = new QTreeView(virtualPane);
+        virtualTreeView->setObjectName("virtualTreeView");
+        virtualTreeView->setSelectionBehavior(QAbstractItemView::SelectRows);
+        virtualTreeView->setSelectionMode(QAbstractItemView::SingleSelection);
+        virtualTreeView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        virtualTreeView->setUniformRowHeights(true);
+        virtualTreeView->setAlternatingRowColors(true);
+        virtualProxy = new VirtualFilterProxyModel(this);
+        virtualTreeView->setModel(virtualProxy);
+        virtualLayout->addWidget(virtualTreeView);
+
+        virtualSplitter->addWidget(physicalPane);
+        virtualSplitter->addWidget(virtualPane);
+        // The physical tree is the one being edited, so it gets the larger half and the handle stays visible
+        virtualSplitter->setStretchFactor(0, VIRTUAL_SPLITTER_PHYSICAL_STRETCH);
+        virtualSplitter->setStretchFactor(1, VIRTUAL_SPLITTER_VIRTUAL_STRETCH);
+        virtualSplitter->setSizes(
+            QList<int>() << VIRTUAL_SPLITTER_PHYSICAL_WIDTH << VIRTUAL_SPLITTER_VIRTUAL_WIDTH);
+        virtualSplitter->setHandleWidth(VIRTUAL_SPLITTER_HANDLE_WIDTH);
+        virtualSplitter->setChildrenCollapsible(true);
+        structureLayout->addWidget(virtualSplitter);
+
+        connect(virtualOnlyChanges, SIGNAL(toggled(bool)), this, SLOT(toggleVirtualOnlyChanges(bool)));
+        virtualTreeView->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(virtualTreeView, SIGNAL(customContextMenuRequested(const QPoint &)), this,
+                SLOT(virtualContextMenu(const QPoint &)));
+        connect(virtualTreeView->selectionModel(),
+                SIGNAL(currentChanged(const QModelIndex &, const QModelIndex &)), this,
+                SLOT(populateVirtualUi(const QModelIndex &)));
+    }
+    else {
+        virtualSplitter = NULL;
+        virtualTreeView = NULL;
+        virtualOnlyChanges = NULL;
+        virtualProxy = NULL;
+    }
+
+    virtualRefreshTimer.setSingleShot(true);
+    virtualRefreshTimer.setInterval(VIRTUAL_REFRESH_INTERVAL);
+    connect(&virtualRefreshTimer, SIGNAL(timeout()), this, SLOT(refreshVirtualView()));
+
     ui->hexViewWidgetContents->layout()->addWidget(&selectedHexView);
     dockTimer.setSingleShot(true);
     searchDialog = new SearchDialog(this);
@@ -361,6 +660,8 @@ UEFITool::~UEFITool()
     delete ffsParser;
     delete ffsReport;
     delete model;
+    delete virtualParser;
+    delete virtualModel;
     delete hexViewDialog;
     delete searchDialog;
     delete goToAddressDialog;
@@ -434,7 +735,23 @@ void UEFITool::init()
     delete ffsParser;
     ffsParser = new FfsParser(model);
     ffsParser->setBruteForce(bruteForceRequested);
+    ffsParser->setVirtualViews(false);
     ffsParser->setProgressCallback(parseProgress, this);
+
+    // The Virtual view starts empty and is filled from the rebuilt image after the physical parse
+    virtualRefreshTimer.stop();
+    delete virtualParser;
+    virtualParser = NULL;
+    delete virtualModel;
+    virtualModel = new TreeModel();
+    virtualParser = new FfsParser(virtualModel);
+    virtualParser->setVirtualViews(true);
+    virtualModel->setMarkingEnabled(true);
+    virtualSources.clear();
+    if (virtualProxy)
+        virtualProxy->setSourceModel(virtualModel);
+    if (virtualTreeView)
+        virtualTreeView->expandToDepth(0);
     // ... and what works on its items, as the tree of an image whose parse failed is shown too
     delete ffsFinder;
     ffsFinder = new FfsFinder(model);
@@ -569,6 +886,7 @@ void UEFITool::populateUi(const QModelIndex & current)
         return;
     }
 
+    virtualViewActive = false;
     UINT8 type = model->type(current);
 
     // Set info text
@@ -647,6 +965,405 @@ void UEFITool::populateUi(const QModelIndex & current)
     ui->actionExtractUncompressed->setDisabled(model->hasEmptyUncompressedData(current));
 
     ui->menuMessageActions->setEnabled(false);
+}
+
+void UEFITool::scheduleVirtualRefresh()
+{
+    if (virtualTreeView && model && model->rowCount() > 0)
+        virtualRefreshTimer.start();
+}
+
+void UEFITool::toggleVirtualOnlyChanges(bool enabled)
+{
+    VirtualFilterProxyModel* proxy = static_cast<VirtualFilterProxyModel*>(virtualProxy);
+    if (proxy)
+        proxy->setOnlyChanges(enabled);
+}
+
+void UEFITool::refreshVirtualView()
+{
+    if (!virtualModel || !virtualParser || !virtualProxy || !model)
+        return;
+
+    virtualSources.clear();
+
+    // Rebuild the physical image when there are edits, otherwise use the bytes that were opened
+    UByteArray rebuilt;
+    if (modelHasActions(*model, model->index(0, 0))) {
+        UByteArray built;
+        if (ffsBuilder && ffsBuilder->build(model->index(0, 0), built) == U_SUCCESS)
+            rebuilt = built;
+    }
+    if (rebuilt.isEmpty())
+        rebuilt = UByteArray(parsedImage.constData(), parsedImage.size());
+
+    // Parse a scratch model with derived views on, then keep only the flashable images it found
+    TreeModel scratchModel;
+    FfsParser scratchParser(&scratchModel);
+    scratchParser.setVirtualViews(true);
+    (void)scratchParser.parse(rebuilt);
+
+    std::vector<FlashableImage> derivedImages;
+    for (int i = 0; i < scratchModel.rowCount(); i++)
+        collectFlashableImages(scratchModel, scratchModel.index(i, 0), derivedImages);
+    std::vector<FlashableImage> physicalImages;
+    for (int i = 0; i < model->rowCount(); i++)
+        collectFlashableImages(*model, model->index(i, 0), physicalImages);
+
+    TreeModel* newModel = new TreeModel();
+    FfsParser* newParser = new FfsParser(newModel);
+    newParser->setVirtualViews(true);
+    newModel->setMarkingEnabled(true);
+
+    delete virtualParser;
+    virtualParser = newParser;
+    delete virtualModel;
+    virtualModel = newModel;
+    virtualProxy->setSourceModel(virtualModel);
+    virtualSources.clear();
+
+    for (size_t i = 0; i < derivedImages.size(); i++) {
+        // Only keep candidates that parse as an image root. A vendor capsule or utility that happens to be
+        // collected from a container is not a flashable image
+        TreeModel candidateModel;
+        FfsParser candidateParser(&candidateModel);
+        candidateParser.setVirtualViews(true);
+        (void)candidateParser.parse(derivedImages[i].data);
+        if (candidateModel.rowCount() == 0)
+            continue;
+        const UModelIndex candidateRoot = candidateModel.index(0, 0);
+        if (candidateModel.type(candidateRoot) != Types::Image)
+            continue;
+        // A generic image with no volume is not firmware, it is a utility or a data file a container held
+        if (candidateModel.subtype(candidateRoot) == Subtypes::UefiImage
+            && !hasItemType(candidateModel, candidateRoot, Types::Volume))
+            continue;
+
+        const int before = virtualModel->rowCount();
+        if (virtualParser->parse(derivedImages[i].data) != U_SUCCESS)
+            continue;
+        if (virtualModel->rowCount() <= before)
+            continue;
+        const UModelIndex root = virtualModel->index(before, 0);
+
+        // A virtual image has no physical counterpart. An ordinary image is matched by bytes, or by its order
+        // when the rebuild changed it
+        UModelIndex physicalRoot;
+        bool changed = false;
+        bool derived = derivedImages[i].derived;
+        if (!derived) {
+            for (size_t j = 0; j < physicalImages.size(); j++) {
+                if (physicalImages[j].data == derivedImages[i].data) {
+                    physicalRoot = physicalImages[j].index;
+                    break;
+                }
+            }
+            if (!physicalRoot.isValid() && i < physicalImages.size()) {
+                physicalRoot = physicalImages[i].index;
+                changed = true;
+            }
+            if (!physicalRoot.isValid())
+                derived = true;
+        }
+
+        if (derived) {
+            setViewStateRecursive(*virtualModel, root, ViewStateDerived);
+        }
+        else if (changed) {
+            markVirtualState(*model, physicalRoot, *virtualModel, root, false);
+            virtualModel->setViewState(root, ViewStateChanged);
+        }
+        else {
+            // The rebuilt image is byte-identical, so differences in how a standalone reparse numbers or
+            // decomposes items are not changes
+            setViewStateRecursive(*virtualModel, root, ViewStatePhysical);
+        }
+
+        UModelIndex source = physicalRoot;
+        UString details;
+        if (derived) {
+            const UModelIndex pfat =
+                findFirstItem(*model, UModelIndex(), Types::Capsule, Subtypes::AmiPfatCapsule);
+            if (pfat.isValid())
+                source = pfat;
+            else
+                source = model->index(0, 0);
+            details = derivedImages[i].details;
+            if (details.isEmpty()) {
+                if (pfat.isValid())
+                    details = UString("Source: PFAT blocks and scripts");
+                else
+                    details = UString("Source: opened container");
+            }
+        }
+        else {
+            details = UString("Source: physical image");
+        }
+
+        UString stateText = UString("rebuilt root, unchanged");
+        if (derived)
+            stateText = UString("derived root");
+        else if (changed)
+            stateText = UString("rebuilt root, changed");
+        virtualModel->setText(root, stateText);
+
+        VirtualSource entry;
+        entry.virtualRoot = QPersistentModelIndex(root);
+        entry.physicalSource = QPersistentModelIndex(source);
+        entry.details = details;
+        virtualSources.push_back(entry);
+    }
+
+    virtualTreeView->expandToDepth(1);
+    toggleVirtualOnlyChanges(virtualOnlyChanges && virtualOnlyChanges->isChecked());
+
+    if (derivedImages.empty())
+        ui->infoEdit->setPlainText(tr("No flashable image was found in the physical image."));
+}
+
+void UEFITool::populateVirtualUi(const QModelIndex & current)
+{
+    if (!virtualTreeView || !virtualModel || !virtualProxy)
+        return;
+    const QModelIndex source = virtualProxy->mapToSource(current);
+    if (!source.isValid())
+        return;
+    virtualViewActive = true;
+
+    UModelIndex root = source;
+    while (root.parent().isValid())
+        root = root.parent();
+
+    const VirtualSource* entry = NULL;
+    for (size_t i = 0; i < virtualSources.size(); i++) {
+        if (virtualSources[i].virtualRoot == QPersistentModelIndex(root)) {
+            entry = &virtualSources[i];
+            break;
+        }
+    }
+
+    UString info = virtualModel->info(source);
+    if (entry) {
+        if (!info.isEmpty())
+            info += UString("\n\n");
+        info += entry->details;
+        info += UString("\nRead-only virtual view. Extract saves the selected item. Exact source highlighting"
+                        " is available for the virtual root, and items inside it show the root source.");
+    }
+    ui->infoEdit->setPlainText(info);
+
+    // A derived root has no bytes of its own, only the assembled image in its uncompressed data
+    UByteArray hexData = virtualModel->full(source);
+    if (hexData.isEmpty())
+        hexData = virtualModel->uncompressedData(source);
+    selectedHexView.clearMetadata();
+    const QColor headerColor = virtualModel->markingDarkMode() ? Qt::darkGreen : Qt::green;
+    selectedHexView.setBackground(0, virtualModel->headerSize(source), QBrush(headerColor));
+    selectedHexView.setData(hexData);
+    enableDock(ui->hexViewDock, true);
+
+    // The Virtual view is read-only: no editing action applies while an item in it is selected
+    ui->menuCapsuleActions->setEnabled(false);
+    ui->menuImageActions->setEnabled(false);
+    ui->menuRegionActions->setEnabled(false);
+    ui->menuPaddingActions->setEnabled(false);
+    ui->menuVolumeActions->setEnabled(false);
+    ui->menuFileActions->setEnabled(false);
+    ui->menuSectionActions->setEnabled(false);
+    ui->menuStoreActions->setEnabled(false);
+    ui->menuEntryActions->setEnabled(false);
+    ui->actionInsertInto->setEnabled(false);
+    ui->actionInsertBefore->setEnabled(false);
+    ui->actionInsertAfter->setEnabled(false);
+    ui->actionReplace->setEnabled(false);
+    ui->actionReplaceBody->setEnabled(false);
+    ui->actionReplaceWithImage->setEnabled(false);
+    ui->actionTransplantBlock->setEnabled(false);
+    ui->actionRemove->setEnabled(false);
+    ui->actionErase->setEnabled(false);
+    ui->actionRebuild->setEnabled(false);
+    ui->actionExtract->setEnabled(false);
+    ui->actionExtractBody->setEnabled(false);
+    ui->actionExtractUncompressed->setEnabled(false);
+    ui->actionHexView->setEnabled(!hexData.isEmpty());
+    ui->actionBodyHexView->setEnabled(!virtualModel->hasEmptyBody(source));
+    ui->actionUncompressedHexView->setEnabled(!virtualModel->hasEmptyUncompressedData(source));
+    ui->actionSelectReferencedItem->setEnabled(false);
+    referencedItemsMenu->clear();
+    ui->actionCopyItemName->setEnabled(!virtualModel->name(source).isEmpty());
+    ui->actionExpandItemRecursively->setEnabled(virtualModel->rowCount(source) > 0);
+    ui->actionCollapseItemRecursively->setEnabled(virtualModel->rowCount(source) > 0);
+
+    if (entry && entry->physicalSource.isValid()) {
+        QSignalBlocker blocker(ui->structureTreeView->selectionModel());
+        QItemSelection selection;
+        const QModelIndex physical = entry->physicalSource;
+        selection.select(physical, physical);
+        if (physical.isValid()
+            && model->type(physical) == Types::Capsule
+            && model->subtype(physical) == Subtypes::AmiPfatCapsule) {
+            for (int i = 0; i < model->rowCount(physical); i++) {
+                const QModelIndex block = model->index(i, 0, physical);
+                if (model->type(block) == Types::PfatBlock
+                    && model->subtype(block) == Subtypes::PfatUpdateBlock
+                    && !model->info(block).contains(UString("Backup: yes")))
+                    selection.select(block, block);
+            }
+        }
+        ui->structureTreeView->selectionModel()->select(
+            selection, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        ui->structureTreeView->scrollTo(physical);
+    }
+}
+
+// Expanding or collapsing a proxy row and every row below it, for the virtual tree's context menu
+static void setExpandedRecursively(QTreeView* view, const QModelIndex & index, const bool expanded)
+{
+    if (!view || !index.isValid())
+        return;
+    view->setExpanded(index, expanded);
+    for (int i = 0; i < view->model()->rowCount(index); i++)
+        setExpandedRecursively(view, view->model()->index(i, 0, index), expanded);
+}
+
+void UEFITool::virtualContextMenu(const QPoint & position)
+{
+    if (!virtualTreeView || !virtualModel || !virtualProxy)
+        return;
+    const QModelIndex clicked = virtualTreeView->indexAt(position);
+    if (!clicked.isValid())
+        return;
+
+    virtualTreeView->setCurrentIndex(clicked);
+    const UModelIndex source = virtualProxy->mapToSource(clicked);
+
+    // The same menu the physical item of this type has, with the actions that need the physical bytes disabled.
+    // Extraction works on the virtual item, so the assembled image can still leave the tool
+    QMenu menu(this);
+    QMenu* physicalMenu = itemMenu(virtualModel->type(source));
+
+    const bool hasFullData = !(virtualModel->hasEmptyHeader(source)
+                               && virtualModel->hasEmptyBody(source)
+                               && virtualModel->hasEmptyTail(source))
+        || !virtualModel->hasEmptyUncompressedData(source);
+    const bool hasBodyData = !virtualModel->hasEmptyBody(source);
+    const bool hasUncompressedData = !virtualModel->hasEmptyUncompressedData(source);
+
+    QHash<QAction*, QAction*> originals;
+    if (physicalMenu) {
+        const QList<QAction*> actions = physicalMenu->actions();
+        for (QAction* action : actions) {
+            if (!action || action->isSeparator()) {
+                menu.addSeparator();
+                continue;
+            }
+            QAction* clone = menu.addAction(action->text());
+            bool enabled = action == ui->actionExtract
+                || action == ui->actionExtractBody
+                || action == ui->actionExtractUncompressed;
+            if (action == ui->actionHexView)
+                enabled = hasFullData;
+            else if (action == ui->actionBodyHexView)
+                enabled = hasBodyData;
+            else if (action == ui->actionUncompressedHexView)
+                enabled = hasUncompressedData;
+            clone->setEnabled(enabled);
+            originals.insert(clone, action);
+        }
+    }
+
+    menu.addSeparator();
+    QAction* copyName = menu.addAction(tr("Copy item name"));
+    copyName->setEnabled(!virtualModel->name(source).isEmpty());
+    QAction* expand = menu.addAction(tr("Expand item recursively"));
+    expand->setEnabled(virtualModel->rowCount(source) > 0);
+    QAction* collapse = menu.addAction(tr("Collapse item recursively"));
+    collapse->setEnabled(virtualModel->rowCount(source) > 0);
+    QAction* guide = menu.addAction(tr("UEFI Repair Guide for this item"));
+
+    QAction* chosen = menu.exec(virtualTreeView->viewport()->mapToGlobal(position));
+    if (!chosen)
+        return;
+    if (chosen == copyName) {
+        QApplication::clipboard()->setText(virtualModel->name(source));
+        return;
+    }
+    if (chosen == expand || chosen == collapse) {
+        setExpandedRecursively(virtualTreeView, clicked, chosen == expand);
+        return;
+    }
+    if (chosen == guide) {
+        showRepairGuideForVirtualItem();
+        return;
+    }
+
+    const QAction* original = originals.value(chosen);
+    if (original == ui->actionExtract)
+        extractVirtualItem(EXTRACT_MODE_AS_IS);
+    else if (original == ui->actionExtractBody)
+        extractVirtualItem(EXTRACT_MODE_BODY);
+    else if (original == ui->actionExtractUncompressed)
+        extractVirtualItem(EXTRACT_MODE_UNCOMPRESSED);
+    else if (original == ui->actionHexView)
+        hexView();
+    else if (original == ui->actionBodyHexView)
+        bodyHexView();
+    else if (original == ui->actionUncompressedHexView)
+        uncompressedHexView();
+}
+
+void UEFITool::extractVirtualItem(const UINT8 mode)
+{
+    if (!virtualTreeView || !virtualModel || !virtualProxy)
+        return;
+    const UModelIndex index = virtualProxy->mapToSource(virtualTreeView->currentIndex());
+    if (!index.isValid())
+        return;
+
+    UByteArray data;
+    if (mode == EXTRACT_MODE_AS_IS)
+        data = virtualModel->full(index);
+    else if (mode == EXTRACT_MODE_BODY)
+        data = virtualModel->body(index);
+    else if (mode == EXTRACT_MODE_UNCOMPRESSED)
+        data = virtualModel->uncompressedData(index);
+    // A derived image has no bytes of its own, only the assembled ones
+    if (data.isEmpty())
+        data = virtualModel->uncompressedData(index);
+    if (data.isEmpty())
+        return;
+
+    UString name = virtualModel->name(index);
+    if (!virtualModel->text(index).isEmpty())
+        name += UString("_") + virtualModel->text(index);
+
+    QString fileName = QFileDialog::getSaveFileName(this, tr("Extract virtual item"),
+                                                    QDir(currentDir).filePath(name + UString(".bin")),
+                                                    tr("Firmware images (*.bin *.rom *.fd *.cap);;All files (*)"));
+    if (fileName.isEmpty())
+        return;
+
+    QFile file(fileName);
+    if (!file.open(QIODevice::WriteOnly)) {
+        QMessageBox::critical(this, tr("Extraction failed"), file.errorString());
+        return;
+    }
+    file.write(reinterpret_cast<const char*>(data.constData()), data.size());
+    file.close();
+}
+
+void UEFITool::showRepairGuideForVirtualItem()
+{
+    if (!virtualTreeView || !virtualModel || !virtualProxy)
+        return;
+    const UModelIndex index = virtualProxy->mapToSource(virtualTreeView->currentIndex());
+    RepairGuideDialog dialog(this);
+    if (index.isValid()) {
+        const RepairGuideTopic* topic = repairGuideTopicForItem(*virtualModel, index);
+        if (topic)
+            dialog.showTopic(topic->id);
+    }
+    dialog.exec();
 }
 
 void UEFITool::search()
@@ -775,17 +1492,36 @@ void UEFITool::applyHexPatch(const QModelIndex & index, const UINT8 mode)
     ui->statusBar->showMessage(tr("Patched, the image is ready to be saved"), STATUS_MESSAGE_TIMEOUT);
     imageEdited = true;
     updateWindowTitle();
+    scheduleVirtualRefresh();
+}
+
+// The item the hex actions open: the last selected tree, because the Virtual view is read-only but its items
+// still have bytes to show
+UModelIndex UEFITool::activeHexViewIndex(bool & virtualItem)
+{
+    virtualItem = false;
+    if (virtualViewActive && virtualTreeView && virtualProxy) {
+        const QModelIndex current = virtualTreeView->currentIndex();
+        if (current.isValid()) {
+            virtualItem = true;
+            return virtualProxy->mapToSource(current);
+        }
+    }
+    return ui->structureTreeView->selectionModel()->currentIndex();
 }
 
 void UEFITool::hexView()
 {
-    const QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    bool virtualItem = false;
+    const QModelIndex index = activeHexViewIndex(virtualItem);
     if (!index.isValid())
         return;
 
-    const UINT8 type = model->type(index);
-    const bool canPatch =
+    const TreeModel* indexModel = static_cast<const TreeModel*>(index.model());
+    const UINT8 type = indexModel->type(index);
+    const bool patchableType =
         type == Types::Volume || type == Types::File || type == Types::Section || type == Types::Region;
+    const bool canPatch = !virtualItem && patchableType;
     hexViewDialog->setItem(index, HexViewDialog::HexViewType::fullHexView, canPatch);
     if (hexViewDialog->exec() == QDialog::Accepted && hexViewDialog->patchApplied())
         applyHexPatch(index, hexViewDialog->patchMode());
@@ -793,12 +1529,14 @@ void UEFITool::hexView()
 
 void UEFITool::bodyHexView()
 {
-    const QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    bool virtualItem = false;
+    const QModelIndex index = activeHexViewIndex(virtualItem);
     if (!index.isValid())
         return;
 
-    const UINT8 type = model->type(index);
-    const bool canPatch = type == Types::Volume || type == Types::File || type == Types::Section;
+    const TreeModel* indexModel = static_cast<const TreeModel*>(index.model());
+    const UINT8 type = indexModel->type(index);
+    const bool canPatch = !virtualItem && (type == Types::Volume || type == Types::File || type == Types::Section);
     hexViewDialog->setItem(index, HexViewDialog::HexViewType::bodyHexView, canPatch);
     if (hexViewDialog->exec() == QDialog::Accepted && hexViewDialog->patchApplied())
         applyHexPatch(index, hexViewDialog->patchMode());
@@ -806,7 +1544,8 @@ void UEFITool::bodyHexView()
 
 void UEFITool::uncompressedHexView()
 {
-    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    bool virtualItem = false;
+    const QModelIndex index = activeHexViewIndex(virtualItem);
     if (!index.isValid())
         return;
 
@@ -978,6 +1717,7 @@ void UEFITool::insert(const UINT8 mode)
     ui->statusBar->showMessage(tr("Inserted, the volume free space absorbed it"), STATUS_MESSAGE_TIMEOUT);
     imageEdited = true;
     updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::insertInto()
@@ -1105,6 +1845,7 @@ void UEFITool::replaceWithImage()
         STATUS_MESSAGE_TIMEOUT);
     imageEdited = true;
     updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::transplantBlock()
@@ -1210,6 +1951,7 @@ void UEFITool::transplantBlock()
                                TRANSPLANT_MESSAGE_TIMEOUT);
     imageEdited = true;
     updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::replace(const UINT8 mode)
@@ -1259,6 +2001,7 @@ void UEFITool::replace(const UINT8 mode)
     ui->statusBar->showMessage(tr("Replaced, the image is ready to be saved"), STATUS_MESSAGE_TIMEOUT);
     imageEdited = true;
     updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::extractAsIs()
@@ -1415,6 +2158,7 @@ void UEFITool::rebuild()
     ui->statusBar->showMessage(tr("Marked for rebuilding"), STATUS_MESSAGE_TIMEOUT);
     imageEdited = true;
     updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::remove()
@@ -1432,6 +2176,7 @@ void UEFITool::remove()
     ui->statusBar->showMessage(tr("Removed from the image"), STATUS_MESSAGE_TIMEOUT);
     imageEdited = true;
     updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::eraseItem()
@@ -1449,6 +2194,7 @@ void UEFITool::eraseItem()
     ui->statusBar->showMessage(tr("Erased in place, the sizes and offsets are kept"), STATUS_MESSAGE_TIMEOUT);
     imageEdited = true;
     updateWindowTitle();
+    scheduleVirtualRefresh();
 }
 
 void UEFITool::about()
@@ -2006,6 +2752,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
         // A forced parse that found nothing puts the automatic one back, so the tree is never lost
         if (forcedType != FfsParser::ForcedParseAuto)
             parseImage(buffer, path);
+        scheduleVirtualRefresh();
         return;
     }
     if (result)
@@ -2027,6 +2774,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
     ui->actionIdentityInfo->setEnabled(true);
     ui->actionCompareImages->setEnabled(true);
     ui->actionGenerateReport->setEnabled(true);
+    scheduleVirtualRefresh();
     // The brute-force search runs once for an opened image
     ui->actionBruteForce->setEnabled(!ffsParser->getBruteForce());
 
@@ -2053,6 +2801,17 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const
 
     // Update menu
     updateRecentFilesMenu(currentPath);
+
+    // Open the physical tree down to the first parsed image, which in a vendor container or an installer
+    // wrapper can be several items deep, so the firmware is visible without hunting for it
+    ui->structureTreeView->expandToDepth(1);
+    std::vector<FlashableImage> physicalImages;
+    for (int i = 0; i < model->rowCount(); i++)
+        collectFlashableImages(*model, model->index(i, 0), physicalImages);
+    for (size_t i = 0; i < physicalImages.size(); i++) {
+        for (QModelIndex current = physicalImages[i].index; current.isValid(); current = current.parent())
+            ui->structureTreeView->expand(current);
+    }
 
     QModelIndex root = model->index(0, 0, QModelIndex());
     ui->structureTreeView->selectionModel()->select(
@@ -2520,6 +3279,14 @@ void UEFITool::readSettings()
         3, settings.value("tree/columnWidth3", ui->structureTreeView->columnWidth(3)).toInt());
     ui->structureTreeView->setColumnWidth(
         4, settings.value("tree/columnWidth4", ui->structureTreeView->columnWidth(4)).toInt());
+    if (virtualTreeView) {
+        const char* virtualWidths[] = { "virtualTree/columnWidth0", "virtualTree/columnWidth1",
+                                        "virtualTree/columnWidth2", "virtualTree/columnWidth3",
+                                        "virtualTree/columnWidth4" };
+        for (int i = 0; i < TREE_COLUMN_COUNT; i++)
+            virtualTreeView->setColumnWidth(
+                i, settings.value(virtualWidths[i], virtualTreeView->columnWidth(i)).toInt());
+    }
     // Docks are locked unless the user unlocked them, so a stray drag can't take one apart from the others
     ui->actionLockDocks->setChecked(settings.value("mainWindow/docksLocked", true).toBool());
     openImageDir = settings.value("paths/openImageDir", ".").toString();
@@ -2545,6 +3312,7 @@ void UEFITool::readSettings()
     currentFont.setStyleHint(QFont::Monospace);
     // Only the trees and the raw text keep the monospace font; menus, buttons and dialogs use the desktop font
     QWidget* monospaceWidgets[] = { ui->structureTreeView,
+                                    virtualTreeView,
                                     ui->infoEdit,
                                     ui->securityEdit,
                                     ui->parserMessagesListWidget,
@@ -2572,6 +3340,13 @@ void UEFITool::writeSettings()
     settings.setValue("tree/columnWidth2", ui->structureTreeView->columnWidth(2));
     settings.setValue("tree/columnWidth3", ui->structureTreeView->columnWidth(3));
     settings.setValue("tree/columnWidth4", ui->structureTreeView->columnWidth(4));
+    if (virtualTreeView) {
+        const char* virtualWidths[] = { "virtualTree/columnWidth0", "virtualTree/columnWidth1",
+                                        "virtualTree/columnWidth2", "virtualTree/columnWidth3",
+                                        "virtualTree/columnWidth4" };
+        for (int i = 0; i < TREE_COLUMN_COUNT; i++)
+            settings.setValue(virtualWidths[i], virtualTreeView->columnWidth(i));
+    }
     settings.setValue("mainWindow/docksLocked", ui->actionLockDocks->isChecked());
     settings.setValue("mainWindow/fontName", currentFont.family());
     settings.setValue("mainWindow/fontSize", currentFont.pointSize());
@@ -2711,6 +3486,11 @@ void UEFITool::variableEditor()
         return;
     VariableEditorDialog dialog(model, ffsOps, this);
     dialog.exec();
+    if (dialog.hasChanges()) {
+        imageEdited = true;
+        updateWindowTitle();
+        scheduleVirtualRefresh();
+    }
 }
 
 void UEFITool::showIdentityInfo()

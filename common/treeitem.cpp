@@ -33,6 +33,7 @@ TreeItem::TreeItem(const UINT32 offset, const UINT8 type, const UINT8 subtype, c
       itemType(type),
       itemSubtype(subtype),
       itemMarking(0),
+      itemViewState(ViewStatePhysical),
       itemName(name),
       itemText(text),
       itemInfo(info),

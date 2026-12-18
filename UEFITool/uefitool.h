@@ -39,6 +39,8 @@
 #include <QTimer>
 #include <QTreeView>
 #include <QUrl>
+#include <QPersistentModelIndex>
+#include <vector>
 
 #include "../common/basetypes.h"
 #include "../common/utility.h"
@@ -56,8 +58,10 @@
 
 
 class BruteForceFindsDelegate;
+class QCheckBox;
 class QCloseEvent;
 class QLabel;
+class QSortFilterProxyModel;
 
 namespace Ui {
 class UEFITool;
@@ -120,6 +124,14 @@ private slots:
     void remove();
     void eraseItem();
     void verifyImage();
+
+    void populateVirtualUi(const QModelIndex & current);
+    void refreshVirtualView();
+    void scheduleVirtualRefresh();
+    void extractVirtualItem(const UINT8 mode);
+    void showRepairGuideForVirtualItem();
+    void virtualContextMenu(const QPoint & position);
+    void toggleVirtualOnlyChanges(bool enabled);
 
     void copyMessage();
     void copyAllMessages();
@@ -219,17 +231,34 @@ private:
     bool bruteForceRequested;
     bool parsing;
     bool imageEdited;
+    bool virtualViewActive;
     QElapsedTimer progressTimer;
     BruteForceFindsDelegate* findsDelegate;
     QAction* repairGuideAction;
     QAction* repairGuideItemAction;
     QLabel* statusSummaryLabel;
 
+    // The Virtual view is a separate model, rebuilt from the Physical edits and parsed derived views
+    TreeModel* virtualModel;
+    FfsParser* virtualParser;
+    QTreeView* virtualTreeView;
+    QCheckBox* virtualOnlyChanges;
+    QSplitter* virtualSplitter;
+    QSortFilterProxyModel* virtualProxy;
+    QTimer virtualRefreshTimer;
+    struct VirtualSource {
+        QPersistentModelIndex virtualRoot;
+        QPersistentModelIndex physicalSource;
+        UString details;
+    };
+    std::vector<VirtualSource> virtualSources;
+
     static bool parseProgress(void* context, const UINT8 phase, const UINT64 done, const UINT64 total);
     void parseImage(const QByteArray & buffer, const QString & path,
                     const UINT8 forcedType = FfsParser::ForcedParseAuto);
     void parseImageAs(const UINT8 forcedType);
     void addParseAsActions(QMenu & parseAsMenu, UINT8 & pendingForcedParse);
+    UModelIndex activeHexViewIndex(bool & virtualItem);
     void updateWindowTitle();
     void updateStatusSummary();
 

@@ -25,7 +25,12 @@ QVariant TreeModel::data(const UModelIndex & index, int role) const
     TreeItem* item = static_cast<TreeItem*>(index.internalPointer());
 
     if (role == Qt::DisplayRole) {
-        return item->data(index.column()).toLocal8Bit();
+        UString value = item->data(index.column());
+        if (index.column() == 0 && item->viewState() == ViewStateDerived)
+            value += UString(" [derived]");
+        else if (index.column() == 0 && item->viewState() == ViewStateChanged)
+            value += UString(" [changed]");
+        return value.toLocal8Bit();
     }
     if (role == Qt::ToolTipRole) {
         // A narrow tree cuts the name, so the tooltip carries the whole name and the text that follows it
@@ -474,6 +479,26 @@ void TreeModel::setMarking(const UModelIndex & index, const UINT8 marking)
 
     TreeItem* item = static_cast<TreeItem*>(index.internalPointer());
     item->setMarking(marking);
+
+    emit dataChanged(index, index);
+}
+
+UINT8 TreeModel::viewState(const UModelIndex & index) const
+{
+    if (!index.isValid())
+        return ViewStatePhysical;
+
+    TreeItem* item = static_cast<TreeItem*>(index.internalPointer());
+    return item->viewState();
+}
+
+void TreeModel::setViewState(const UModelIndex & index, const UINT8 state)
+{
+    if (!index.isValid())
+        return;
+
+    TreeItem* item = static_cast<TreeItem*>(index.internalPointer());
+    item->setViewState(state);
 
     emit dataChanged(index, index);
 }
