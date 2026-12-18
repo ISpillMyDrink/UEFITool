@@ -37,6 +37,8 @@ SET(PROJECT_SOURCES
  hexlineedit.cpp
  ffsfinder.cpp
  hexspinbox.cpp
+ variableeditordialog.cpp
+ repairguide.cpp
  ${COMMON_SOURCES}
  ${COMMON_BUILDER_SOURCES}
 )

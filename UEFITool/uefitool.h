@@ -110,10 +110,14 @@ private slots:
     void replace(const UINT8 mode);
     void replaceAsIs();
     void replaceBody();
+    void replaceWithImage();
+    void transplantBlock();
 
     void rebuild();
 
     void remove();
+    void eraseItem();
+    void verifyImage();
 
     void copyMessage();
     void copyAllMessages();
@@ -150,6 +154,9 @@ private slots:
     void exportDiscoveredKeys();
 
     void generateReport();
+    void variableEditor();
+    void showIdentityInfo();
+    void compareWithImage();
 
     void hashCrc32();
     void hashSha1();
@@ -209,11 +216,15 @@ private:
     bool markingEnabled;
     bool bruteForceRequested;
     bool parsing;
+    bool imageEdited;
     QElapsedTimer progressTimer;
     BruteForceFindsDelegate* findsDelegate;
+    QAction* repairGuideAction;
+    QAction* repairGuideItemAction;
 
     static bool parseProgress(void* context, const UINT8 phase, const UINT64 done, const UINT64 total);
     void parseImage(const QByteArray & buffer, const QString & path);
+    void updateWindowTitle();
 
     bool eventFilter(QObject* obj, QEvent* event);
     void dragEnterEvent(QDragEnterEvent* event);
@@ -228,6 +239,10 @@ private:
     void showFinderMessages();
     void showBruteForceFinds();
     void showSecurityInfo();
+    void showRepairGuide();
+    void showRepairGuideForItem();
+    bool verifyBuiltImage(const UByteArray & image, QString & failure);
+    void applyHexPatch(const QModelIndex & index, const UINT8 mode);
     void showBuilderMessages();
 
     void recursivelyUpdateItemExpandedState(QModelIndex root, bool state);

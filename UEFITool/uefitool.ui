@@ -277,8 +277,11 @@
     <addaction name="actionOpenImageFile"/>
     <addaction name="actionOpenImageFileInNewWindow"/>
     <addaction name="actionSaveImageFile"/>
+    <addaction name="actionVerifyImage"/>
     <addaction name="separator"/>
     <addaction name="actionGenerateReport"/>
+    <addaction name="actionIdentityInfo"/>
+    <addaction name="actionCompareImages"/>
     <addaction name="separator"/>
     <addaction name="actionLoadGuidDatabase"/>
     <addaction name="actionLoadDefaultGuidDatabase"/>
@@ -385,6 +388,8 @@
      <addaction name="actionRebuild"/>
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
+     <addaction name="actionReplaceWithImage"/>
+     <addaction name="actionTransplantBlock"/>
     </widget>
     <widget class="QMenu" name="menuPaddingActions">
      <property name="title">
@@ -395,6 +400,8 @@
      <addaction name="menuHashActions"/>
      <addaction name="separator"/>
      <addaction name="actionExtract"/>
+     <addaction name="separator"/>
+     <addaction name="actionTransplantBlock"/>
     </widget>
     <widget class="QMenu" name="menuVolumeActions">
      <property name="title">
@@ -417,7 +424,10 @@
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
      <addaction name="actionReplaceBody"/>
+     <addaction name="actionReplaceWithImage"/>
     </widget>
+    <addaction name="actionVariableEditor"/>
+    <addaction name="separator"/>
     <widget class="QMenu" name="menuFileActions">
      <property name="title">
       <string>&amp;File</string>
@@ -441,8 +451,10 @@
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
      <addaction name="actionReplaceBody"/>
+     <addaction name="actionReplaceWithImage"/>
      <addaction name="separator"/>
      <addaction name="actionRemove"/>
+     <addaction name="actionErase"/>
     </widget>
     <widget class="QMenu" name="menuSectionActions">
      <property name="title">
@@ -468,8 +480,10 @@
      <addaction name="separator"/>
      <addaction name="actionReplace"/>
      <addaction name="actionReplaceBody"/>
+     <addaction name="actionReplaceWithImage"/>
      <addaction name="separator"/>
      <addaction name="actionRemove"/>
+     <addaction name="actionErase"/>
     </widget>
     <widget class="QMenu" name="menuMessageActions">
      <property name="enabled">
@@ -1215,6 +1229,60 @@
     <string>Ctrl+Shift+L</string>
    </property>
   </action>
+  <action name="actionErase">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Erase in &amp;place</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+Del</string>
+   </property>
+  </action>
+  <action name="actionVerifyImage">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>&amp;Verify image</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+S</string>
+   </property>
+  </action>
+  <action name="actionReplaceWithImage">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Replace with item from image...</string>
+   </property>
+  </action>
+  <action name="actionTransplantBlock">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Transplant block from image...</string>
+   </property>
+  </action>
+  <action name="actionCompareImages">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>Compare with image...</string>
+   </property>
+  </action>
+  <action name="actionIdentityInfo">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>&amp;Identity information...</string>
+   </property>
+  </action>
   <action name="actionLockDocks">
    <property name="checkable">
     <bool>true</bool>
@@ -1224,6 +1292,20 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+L</string>
+   </property>
+  </action>
+  <action name="actionVariableEditor">
+   <property name="enabled">
+    <bool>false</bool>
+   </property>
+   <property name="text">
+    <string>UEFI settin&amp;gs...</string>
+   </property>
+   <property name="shortcut">
+    <string>Ctrl+Shift+V</string>
+   </property>
+   <property name="toolTip">
+    <string>Show setup questions, their visibility and the NVRAM variables that hold their values</string>
    </property>
   </action>
  </widget>

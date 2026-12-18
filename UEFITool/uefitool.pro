@@ -16,6 +16,8 @@ HEADERS += uefitool.h \
  hexviewdialog.h \
  gotobasedialog.h \
  gotoaddressdialog.h \
+ variableeditordialog.h \
+ repairguide.h \
  hexlineedit.h \
  ffsfinder.h \
  hexspinbox.h \
@@ -210,6 +212,8 @@ SOURCES += uefitool_main.cpp \
  hexlineedit.cpp \
  ffsfinder.cpp \
  hexspinbox.cpp \
+ variableeditordialog.cpp \
+ repairguide.cpp \
  ../common/databases.cpp \
  ../common/nvramparser.cpp \
  ../common/addresses.cpp \

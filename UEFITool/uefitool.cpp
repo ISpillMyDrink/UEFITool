@@ -14,6 +14,8 @@
 #include "../version.h"
 #include "uefitool.h"
 #include "ui_uefitool.h"
+#include "repairguide.h"
+#include "variableeditordialog.h"
 
 #include "../common/resolver.h"
 #include "../common/third-party/zlib/zlib.h"
@@ -21,13 +23,34 @@
 #include "../common/crypto/sha2.h"
 #include "../common/crypto/sm3.h"
 #include "../common/formats/uefi/uefi_section.h"
+#include "../common/parserinvariants.h"
 
 #if QT_VERSION_MAJOR >= 6
 #include <QStyleHints>
 #endif
-#include <QProxyStyle>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QLabel>
+#include <QProxyStyle>
+#include <QPushButton>
 #include <QStyledItemDelegate>
+#include <QVBoxLayout>
+
+const int STATUS_MESSAGE_TIMEOUT = 5000;
+const int TRANSPLANT_MESSAGE_TIMEOUT = 8000;
+const int DONOR_DIALOG_WIDTH = 760;
+const int DONOR_DIALOG_HEIGHT = 520;
+const int IDENTITY_DIALOG_WIDTH = 900;
+const int IDENTITY_DIALOG_HEIGHT = 480;
+const int COMPARE_DIALOG_WIDTH = 900;
+const int COMPARE_DIALOG_HEIGHT = 500;
+const int IDENTITY_TABLE_COLUMNS = 5;
+const int COMPARE_TABLE_COLUMNS = 5;
+const int MAX_PROTECTED_EDITS_LISTED = 20;
+const int MAX_VIOLATIONS_LISTED = 5;
 
 class DockProxyStyle : public QProxyStyle {
 public:
@@ -74,6 +97,51 @@ static void resizeTableColumns(QTableWidget* table)
     table->horizontalHeader()->setStretchLastSection(true);
 }
 
+static int countKeptItems(const TreeModel* tree, const QModelIndex & index)
+{
+    if (!index.isValid() || tree->action(index) == Actions::Remove)
+        return 0;
+    int count = 1;
+    for (int i = 0; i < tree->rowCount(index); i++)
+        count += countKeptItems(tree, tree->index(i, 0, index));
+    return count;
+}
+
+static int countAllItems(const TreeModel* tree, const QModelIndex & index)
+{
+    if (!index.isValid())
+        return 0;
+    int count = 1;
+    for (int i = 0; i < tree->rowCount(index); i++)
+        count += countAllItems(tree, tree->index(i, 0, index));
+    return count;
+}
+
+static bool hasMarkedAncestor(const TreeModel* tree, const QModelIndex & index)
+{
+    for (QModelIndex current = index; current.isValid(); current = current.parent()) {
+        if (tree->marking(current) != BootGuardMarking::None)
+            return true;
+    }
+    return false;
+}
+
+static void collectProtectedEdits(const TreeModel* tree, const QModelIndex & index, QStringList & names)
+{
+    if (!index.isValid())
+        return;
+    const UINT8 action = tree->action(index);
+    const bool editedAction = action == Actions::Replace || action == Actions::Remove || action == Actions::Erase;
+    if (editedAction && hasMarkedAncestor(tree, index) && names.size() < MAX_PROTECTED_EDITS_LISTED) {
+        QString name = tree->name(index);
+        if (!tree->text(index).isEmpty())
+            name += QStringLiteral(" ") + tree->text(index);
+        names << name;
+    }
+    for (int i = 0; i < tree->rowCount(index); i++)
+        collectProtectedEdits(tree, tree->index(i, 0, index), names);
+}
+
 // A click on a column's header sorts the rows by it, and a second click the other way. The view's own sorting
 // isn't used, as it sorts the rows when it is turned on, so a table filled anew keeps the order of its source
 static void sortOnHeaderClick(QTableWidget* table)
@@ -94,7 +162,8 @@ UEFITool::UEFITool(QWidget* parent)
       version(tr(PROGRAM_VERSION)),
       markingEnabled(false),
       bruteForceRequested(false),
-      parsing(false)
+      parsing(false),
+      imageEdited(false)
 {
     clipboard = QApplication::clipboard();
 
@@ -112,6 +181,14 @@ UEFITool::UEFITool(QWidget* parent)
     findsDelegate = new BruteForceFindsDelegate(this);
     ui->structureTreeView->setItemDelegate(findsDelegate);
     sortOnHeaderClick(ui->bruteForceTableWidget);
+
+    // The repair guide is linked from the Help menu and from the tree context menu
+    repairGuideAction = new QAction(tr("UEFI Repair Guide"), this);
+    ui->menuHelp->insertAction(ui->actionAbout, repairGuideAction);
+    repairGuideItemAction = new QAction(tr("Repair Guide for Selected Item"), this);
+    connect(repairGuideAction, SIGNAL(triggered()), this, SLOT(showRepairGuide()));
+    connect(repairGuideItemAction, SIGNAL(triggered()), this, SLOT(showRepairGuideForItem()));
+
     model = NULL;
     ffsParser = NULL;
     ffsFinder = NULL;
@@ -123,7 +200,11 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionOpenImageFile, SIGNAL(triggered()), this, SLOT(openImageFile()));
     connect(ui->actionOpenImageFileInNewWindow, SIGNAL(triggered()), this, SLOT(openImageFileInNewWindow()));
     connect(ui->actionSaveImageFile, SIGNAL(triggered()), this, SLOT(saveImageFile()));
+    connect(ui->actionVerifyImage, SIGNAL(triggered()), this, SLOT(verifyImage()));
+    connect(ui->actionCompareImages, SIGNAL(triggered()), this, SLOT(compareWithImage()));
+    connect(ui->actionIdentityInfo, SIGNAL(triggered()), this, SLOT(showIdentityInfo()));
     connect(ui->actionSearch, SIGNAL(triggered()), this, SLOT(search()));
+    connect(ui->actionVariableEditor, SIGNAL(triggered()), this, SLOT(variableEditor()));
     connect(ui->actionHexView, SIGNAL(triggered()), this, SLOT(hexView()));
     connect(ui->actionBodyHexView, SIGNAL(triggered()), this, SLOT(bodyHexView()));
     connect(ui->actionUncompressedHexView, SIGNAL(triggered()), this, SLOT(uncompressedHexView()));
@@ -135,7 +216,10 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionInsertAfter, SIGNAL(triggered()), this, SLOT(insertAfter()));
     connect(ui->actionReplace, SIGNAL(triggered()), this, SLOT(replaceAsIs()));
     connect(ui->actionReplaceBody, SIGNAL(triggered()), this, SLOT(replaceBody()));
+    connect(ui->actionReplaceWithImage, SIGNAL(triggered()), this, SLOT(replaceWithImage()));
+    connect(ui->actionTransplantBlock, SIGNAL(triggered()), this, SLOT(transplantBlock()));
     connect(ui->actionRemove, SIGNAL(triggered()), this, SLOT(remove()));
+    connect(ui->actionErase, SIGNAL(triggered()), this, SLOT(eraseItem()));
     connect(ui->actionRebuild, SIGNAL(triggered()), this, SLOT(rebuild()));
     connect(ui->actionMessagesCopy, SIGNAL(triggered()), this, SLOT(copyMessage()));
     connect(ui->actionMessagesCopyAll, SIGNAL(triggered()), this, SLOT(copyAllMessages()));
@@ -278,6 +362,14 @@ void UEFITool::init()
 
     // Disable menus
     ui->actionSearch->setEnabled(false);
+    ui->actionVariableEditor->setEnabled(false);
+    ui->actionSaveImageFile->setEnabled(false);
+    ui->actionVerifyImage->setEnabled(false);
+    ui->actionIdentityInfo->setEnabled(false);
+    ui->actionCompareImages->setEnabled(false);
+    ui->actionReplaceWithImage->setEnabled(false);
+    ui->actionTransplantBlock->setEnabled(false);
+    ui->actionErase->setEnabled(false);
     ui->actionBruteForce->setEnabled(false);
     ui->actionGoToBase->setEnabled(false);
     ui->actionGoToAddress->setEnabled(false);
@@ -493,21 +585,29 @@ void UEFITool::populateUi(const QModelIndex & current)
     ui->actionUncompressedHashSha512->setDisabled(model->hasEmptyUncompressedData(current));
     ui->actionUncompressedHashSm3->setDisabled(model->hasEmptyUncompressedData(current));
 
-    // Disable rebuild for now
-    //ui->actionRebuild->setDisabled(type == Types::Region && subtype == Subtypes::DescriptorRegion);
-    //ui->actionReplace->setDisabled(type == Types::Region && subtype == Subtypes::DescriptorRegion);
-
-    //ui->actionRebuild->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
+    const UINT8 subtype = model->subtype(current);
+    const bool rebuildableItem = type == Types::Volume || type == Types::File || type == Types::Section;
+    const bool rebuildableContainer = type == Types::Region || type == Types::Image || type == Types::Capsule;
+    const bool canRebuild = rebuildableItem || rebuildableContainer;
+    const bool canReplace =
+        type == Types::Volume || type == Types::File || type == Types::Section || type == Types::Region;
+    const bool canInsertSibling =
+        type == Types::File && current.parent().isValid() && model->type(current.parent()) == Types::Volume;
+    ui->actionInsertInto->setEnabled(type == Types::Volume);
+    ui->actionInsertBefore->setEnabled(canInsertSibling);
+    ui->actionInsertAfter->setEnabled(canInsertSibling);
+    ui->actionRebuild->setEnabled(canRebuild);
+    ui->actionReplace->setEnabled(canReplace);
+    ui->actionReplaceWithImage->setEnabled(canReplace);
+    const bool canTransplant = type == Types::Padding
+        || (type == Types::Region && (subtype == Subtypes::GbeRegion || subtype == Subtypes::EcRegion));
+    ui->actionTransplantBlock->setEnabled(canTransplant);
+    ui->actionReplaceBody->setEnabled(type == Types::File || type == Types::Section);
+    ui->actionRemove->setEnabled(type == Types::File || type == Types::Section);
+    ui->actionErase->setEnabled(type == Types::File || type == Types::Section);
+    ui->actionSaveImageFile->setEnabled(model->rowCount() > 0);
     ui->actionExtractBody->setDisabled(model->hasEmptyBody(current));
     ui->actionExtractUncompressed->setDisabled(model->hasEmptyUncompressedData(current));
-    //ui->actionRemove->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
-    //ui->actionInsertInto->setEnabled((type == Types::Volume && subtype != Subtypes::UnknownVolume) ||
-    //    (type == Types::File && subtype != EFI_FV_FILETYPE_ALL && subtype != EFI_FV_FILETYPE_RAW && subtype != EFI_FV_FILETYPE_PAD) ||
-    //    (type == Types::Section && (subtype == EFI_SECTION_COMPRESSION || subtype == EFI_SECTION_GUID_DEFINED || subtype == EFI_SECTION_DISPOSABLE)));
-    //ui->actionInsertBefore->setEnabled(type == Types::File || type == Types::Section);
-    //ui->actionInsertAfter->setEnabled(type == Types::File || type == Types::Section);
-    //ui->actionReplace->setEnabled((type == Types::Region && subtype != Subtypes::DescriptorRegion) || type == Types::Volume || type == Types::File || type == Types::Section);
-    //ui->actionReplaceBody->setEnabled(type == Types::Volume || type == Types::File || type == Types::Section);
 
     ui->menuMessageActions->setEnabled(false);
 }
@@ -617,24 +717,54 @@ void UEFITool::search()
     }
 }
 
+void UEFITool::applyHexPatch(const QModelIndex & index, const UINT8 mode)
+{
+    UByteArray patched = hexViewDialog->patchedData();
+    if (patched.isEmpty())
+        return;
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->replace(index, patched, mode);
+    if (result) {
+        QMessageBox::critical(this, tr("Applying the patch failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    const QModelIndex replaced = ffsOps->getLastReplacement();
+    if (replaced.isValid()) {
+        ui->structureTreeView->setCurrentIndex(replaced);
+        ui->structureTreeView->scrollTo(replaced, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(tr("Patched, the image is ready to be saved"), STATUS_MESSAGE_TIMEOUT);
+    imageEdited = true;
+    updateWindowTitle();
+}
+
 void UEFITool::hexView()
 {
-    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    const QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
     if (!index.isValid())
         return;
 
-    hexViewDialog->setItem(index, HexViewDialog::HexViewType::fullHexView);
-    hexViewDialog->exec();
+    const UINT8 type = model->type(index);
+    const bool canPatch =
+        type == Types::Volume || type == Types::File || type == Types::Section || type == Types::Region;
+    hexViewDialog->setItem(index, HexViewDialog::HexViewType::fullHexView, canPatch);
+    if (hexViewDialog->exec() == QDialog::Accepted && hexViewDialog->patchApplied())
+        applyHexPatch(index, hexViewDialog->patchMode());
 }
 
 void UEFITool::bodyHexView()
 {
-    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    const QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
     if (!index.isValid())
         return;
 
-    hexViewDialog->setItem(index, HexViewDialog::HexViewType::bodyHexView);
-    hexViewDialog->exec();
+    const UINT8 type = model->type(index);
+    const bool canPatch = type == Types::Volume || type == Types::File || type == Types::Section;
+    hexViewDialog->setItem(index, HexViewDialog::HexViewType::bodyHexView, canPatch);
+    if (hexViewDialog->exec() == QDialog::Accepted && hexViewDialog->patchApplied())
+        applyHexPatch(index, hexViewDialog->patchMode());
 }
 
 void UEFITool::uncompressedHexView()
@@ -752,7 +882,65 @@ void UEFITool::selectItem(const QModelIndex & index)
 
 void UEFITool::insert(const UINT8 mode)
 {
-    U_UNUSED_PARAMETER(mode);
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
+
+    UModelIndex volume;
+    UModelIndex reference;
+    if (mode == CREATE_MODE_PREPEND) {
+        if (model->type(index) != Types::Volume) {
+            QMessageBox::critical(this, tr("Insert failed"), tr("Select a volume to insert a file into"),
+                                  QMessageBox::Ok);
+            return;
+        }
+        volume = index;
+    }
+    else {
+        if (model->type(index) != Types::File
+            || !index.parent().isValid()
+            || model->type(index.parent()) != Types::Volume) {
+            QMessageBox::critical(this, tr("Insert failed"),
+                                  tr("Select a file in a volume to insert before or after it"), QMessageBox::Ok);
+            return;
+        }
+        volume = index.parent();
+        reference = index;
+    }
+
+    const QString path = QFileDialog::getOpenFileName(this, tr("Select the FFS file to insert"), extractDir,
+                                                      tr("FFS files (*.ffs *.bin *.rom *.fd);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Insert failed"), tr("Can't open the file to insert"), QMessageBox::Ok);
+        return;
+    }
+    const QByteArray bytes = inputFile.readAll();
+    inputFile.close();
+    if (bytes.isEmpty()) {
+        QMessageBox::critical(this, tr("Insert failed"), tr("The file to insert is empty"), QMessageBox::Ok);
+        return;
+    }
+
+    UByteArray data(bytes.constData(), bytes.size());
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->insertFile(volume, data, mode, reference);
+    if (result) {
+        QMessageBox::critical(this, tr("Insert failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    extractDir = QFileInfo(path).absolutePath();
+    const QModelIndex inserted = ffsOps->getLastReplacement();
+    if (inserted.isValid()) {
+        ui->structureTreeView->setCurrentIndex(inserted);
+        ui->structureTreeView->scrollTo(inserted, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(tr("Inserted, the volume free space absorbed it"), STATUS_MESSAGE_TIMEOUT);
+    imageEdited = true;
+    updateWindowTitle();
 }
 
 void UEFITool::insertInto()
@@ -780,9 +968,260 @@ void UEFITool::replaceBody()
     replace(REPLACE_MODE_BODY);
 }
 
+void UEFITool::replaceWithImage()
+{
+    QModelIndex target = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!target.isValid())
+        return;
+    const UINT8 targetType = model->type(target);
+    if (targetType != Types::Volume
+        && targetType != Types::File
+        && targetType != Types::Section
+        && targetType != Types::Region) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("This item can't be replaced"), QMessageBox::Ok);
+        return;
+    }
+
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Select the image to copy from"), openImageDir,
+        tr("Firmware images (*.bin *.rom *.fd *.cap *.scap *.bio *.wph *.dec);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("Can't open the donor image"), QMessageBox::Ok);
+        return;
+    }
+    const QByteArray bytes = inputFile.readAll();
+    inputFile.close();
+
+    TreeModel donorModel;
+    FfsParser donorParser(&donorModel);
+    (void)donorParser.parse(UByteArray(bytes.constData(), bytes.size()));
+    if (donorModel.rowCount() == 0) {
+        QMessageBox::critical(this, tr("Replacement failed"),
+                              tr("The donor image could not be parsed, or holds no items"), QMessageBox::Ok);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Copy an item from %1").arg(QFileInfo(path).fileName()));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QTreeView* donorTree = new QTreeView(&dialog);
+    donorTree->setModel(&donorModel);
+    donorTree->setSelectionBehavior(QAbstractItemView::SelectRows);
+    donorTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    donorTree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    donorTree->setUniformRowHeights(true);
+    donorTree->setAlternatingRowColors(true);
+    donorTree->expandToDepth(1);
+    layout->addWidget(donorTree);
+    QLabel* hint = new QLabel(
+        tr("Choose a %1 to copy. Items of another kind are not accepted.").arg(itemTypeToUString(targetType)),
+        &dialog);
+    layout->addWidget(hint);
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    QPushButton* okButton = buttons->button(QDialogButtonBox::Ok);
+    okButton->setEnabled(false);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(donorTree->selectionModel(), &QItemSelectionModel::currentChanged, &dialog,
+            [&donorModel, targetType, okButton](const QModelIndex & current, const QModelIndex &) {
+                okButton->setEnabled(current.isValid() && donorModel.type(current) == targetType);
+            });
+    layout->addWidget(buttons);
+    dialog.resize(DONOR_DIALOG_WIDTH, DONOR_DIALOG_HEIGHT);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const UModelIndex source = donorTree->currentIndex();
+    if (!source.isValid() || donorModel.type(source) != targetType)
+        return;
+
+    if (donorModel.subtype(source) != model->subtype(target)) {
+        const QMessageBox::StandardButton answer = QMessageBox::warning(
+            this, tr("Different item kind"),
+            tr("The donor item is \"%1\" (%2), the target is \"%3\" (%4).\n\nCopy it anyway?")
+                .arg(donorModel.name(source))
+                .arg(itemSubtypeToUString(donorModel.type(source), donorModel.subtype(source)))
+                .arg(model->name(target))
+                .arg(itemSubtypeToUString(model->type(target), model->subtype(target))),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+    }
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->replaceWithItem(target, donorModel, source);
+    if (result) {
+        QMessageBox::critical(this, tr("Replacement failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    const QModelIndex replaced = ffsOps->getLastReplacement();
+    if (replaced.isValid()) {
+        ui->structureTreeView->setCurrentIndex(replaced);
+        ui->structureTreeView->scrollTo(replaced, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(
+        tr("Copied from %1, the image is ready to be saved").arg(QFileInfo(path).fileName()),
+        STATUS_MESSAGE_TIMEOUT);
+    imageEdited = true;
+    updateWindowTitle();
+}
+
+void UEFITool::transplantBlock()
+{
+    const QModelIndex target = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!target.isValid())
+        return;
+    const UINT8 targetType = model->type(target);
+    const UINT8 targetSubtype = model->subtype(target);
+    const bool transplantable = targetType == Types::Padding
+        || (targetType == Types::Region
+            && (targetSubtype == Subtypes::GbeRegion || targetSubtype == Subtypes::EcRegion));
+    if (!transplantable) {
+        QMessageBox::critical(this, tr("Transplant failed"),
+                              tr("A GbE region, EC region or padding block can be transplanted"), QMessageBox::Ok);
+        return;
+    }
+
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Select the image to transplant from"), openImageDir,
+        tr("Firmware images (*.bin *.rom *.fd *.cap *.scap *.bio *.wph *.dec);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Transplant failed"), tr("Can't open the donor image"), QMessageBox::Ok);
+        return;
+    }
+    const QByteArray bytes = inputFile.readAll();
+    inputFile.close();
+
+    TreeModel donorModel;
+    FfsParser donorParser(&donorModel);
+    (void)donorParser.parse(UByteArray(bytes.constData(), bytes.size()));
+    if (donorModel.rowCount() == 0) {
+        QMessageBox::critical(this, tr("Transplant failed"),
+                              tr("The donor image could not be parsed, or holds no items"), QMessageBox::Ok);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Transplant from %1").arg(QFileInfo(path).fileName()));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QTreeView* donorTree = new QTreeView(&dialog);
+    donorTree->setModel(&donorModel);
+    donorTree->setSelectionBehavior(QAbstractItemView::SelectRows);
+    donorTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    donorTree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    donorTree->setUniformRowHeights(true);
+    donorTree->setAlternatingRowColors(true);
+    donorTree->expandToDepth(1);
+    layout->addWidget(donorTree);
+    QLabel* hint =
+        new QLabel(tr("Choose the %1 to transplant. A GbE NVM gets both banks and its checksum repaired.")
+                       .arg(itemSubtypeToUString(targetType, targetSubtype)),
+                   &dialog);
+    layout->addWidget(hint);
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    QPushButton* okButton = buttons->button(QDialogButtonBox::Ok);
+    okButton->setEnabled(false);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(donorTree->selectionModel(), &QItemSelectionModel::currentChanged, &dialog,
+            [&donorModel, targetType, targetSubtype, okButton](const QModelIndex & current, const QModelIndex &) {
+                okButton->setEnabled(current.isValid()
+                                     && donorModel.type(current) == targetType
+                                     && donorModel.subtype(current) == targetSubtype);
+            });
+    layout->addWidget(buttons);
+    dialog.resize(DONOR_DIALOG_WIDTH, DONOR_DIALOG_HEIGHT);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const UModelIndex source = donorTree->currentIndex();
+    if (!source.isValid())
+        return;
+
+    const QString targetOffset =
+        model->compressed(target) ? QStringLiteral("decompressed") : usprintf("%08Xh", model->base(target));
+    QString sourceOffset;
+    if (donorModel.compressed(source))
+        sourceOffset = QStringLiteral("decompressed");
+    else
+        sourceOffset = usprintf("%08Xh", donorModel.base(source));
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->transplantBlock(target, donorModel, source);
+    if (result) {
+        QMessageBox::critical(this, tr("Transplant failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    const QModelIndex replaced = ffsOps->getLastReplacement();
+    if (replaced.isValid()) {
+        ui->structureTreeView->setCurrentIndex(replaced);
+        ui->structureTreeView->scrollTo(replaced, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(tr("Transplanted %1 at %2 from %3 at %4")
+                                   .arg(itemSubtypeToUString(targetType, targetSubtype))
+                                   .arg(targetOffset)
+                                   .arg(QFileInfo(path).fileName())
+                                   .arg(sourceOffset),
+                               TRANSPLANT_MESSAGE_TIMEOUT);
+    imageEdited = true;
+    updateWindowTitle();
+}
+
 void UEFITool::replace(const UINT8 mode)
 {
-    U_UNUSED_PARAMETER(mode);
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
+
+    const UINT8 type = model->type(index);
+    if (type != Types::File && type != Types::Section && type != Types::Volume && type != Types::Region) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("This item can't be replaced"), QMessageBox::Ok);
+        return;
+    }
+
+    const QString path =
+        QFileDialog::getOpenFileName(this, tr("Select the replacement file"), extractDir, tr("All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("Can't open the replacement file"),
+                              QMessageBox::Ok);
+        return;
+    }
+    QByteArray data = inputFile.readAll();
+    inputFile.close();
+    if (data.isEmpty()) {
+        QMessageBox::critical(this, tr("Replacement failed"), tr("The replacement file is empty"),
+                              QMessageBox::Ok);
+        return;
+    }
+
+    UByteArray replacement(data.constData(), data.size());
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->replace(index, replacement, mode);
+    if (result) {
+        QMessageBox::critical(this, tr("Replacement failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+
+    extractDir = QFileInfo(path).absolutePath();
+    const QModelIndex replaced = ffsOps->getLastReplacement();
+    if (replaced.isValid()) {
+        ui->structureTreeView->setCurrentIndex(replaced);
+        ui->structureTreeView->scrollTo(replaced, QAbstractItemView::PositionAtCenter);
+    }
+    ui->statusBar->showMessage(tr("Replaced, the image is ready to be saved"), STATUS_MESSAGE_TIMEOUT);
+    imageEdited = true;
+    updateWindowTitle();
 }
 
 void UEFITool::extractAsIs()
@@ -924,9 +1363,56 @@ void UEFITool::extract(const UINT8 mode)
     extractDir = QFileInfo(path).absolutePath();
 }
 
-void UEFITool::rebuild() { }
+void UEFITool::rebuild()
+{
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
 
-void UEFITool::remove() { }
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->rebuild(index);
+    if (result) {
+        QMessageBox::critical(this, tr("Rebuild failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+    ui->statusBar->showMessage(tr("Marked for rebuilding"), STATUS_MESSAGE_TIMEOUT);
+    imageEdited = true;
+    updateWindowTitle();
+}
+
+void UEFITool::remove()
+{
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->remove(index);
+    if (result) {
+        QMessageBox::critical(this, tr("Remove failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+    ui->statusBar->showMessage(tr("Removed from the image"), STATUS_MESSAGE_TIMEOUT);
+    imageEdited = true;
+    updateWindowTitle();
+}
+
+void UEFITool::eraseItem()
+{
+    QModelIndex index = ui->structureTreeView->selectionModel()->currentIndex();
+    if (!index.isValid())
+        return;
+
+    ffsOps->clearMessages();
+    const USTATUS result = ffsOps->erase(index);
+    if (result) {
+        QMessageBox::critical(this, tr("Erase failed"), errorCodeToUString(result), QMessageBox::Ok);
+        return;
+    }
+    ui->statusBar->showMessage(tr("Erased in place, the sizes and offsets are kept"), STATUS_MESSAGE_TIMEOUT);
+    imageEdited = true;
+    updateWindowTitle();
+}
 
 void UEFITool::about()
 {
@@ -964,12 +1450,188 @@ void UEFITool::aboutQt()
     QMessageBox::aboutQt(this, tr("About Qt"));
 }
 
+void UEFITool::showRepairGuide()
+{
+    RepairGuideDialog dialog(this);
+    dialog.exec();
+}
+
+void UEFITool::showRepairGuideForItem()
+{
+    RepairGuideDialog dialog(this);
+    const QModelIndex index = ui->structureTreeView->currentIndex();
+    if (model && index.isValid()) {
+        const RepairGuideTopic* topic = repairGuideTopicForItem(*model, index);
+        if (topic)
+            dialog.showTopic(topic->id);
+    }
+    dialog.exec();
+}
+
 void UEFITool::exit()
 {
     QCoreApplication::exit(0);
 }
 
-void UEFITool::saveImageFile() { }
+void UEFITool::updateWindowTitle()
+{
+    if (parsedImagePath.isEmpty()) {
+        setWindowTitle(tr("UEFITool %1").arg(version));
+        return;
+    }
+    const QFileInfo fileInfo(parsedImagePath);
+    QString editedSuffix;
+    if (imageEdited)
+        editedSuffix = tr(" *");
+    setWindowTitle(tr("UEFITool %1 - %2%3").arg(version).arg(fileInfo.fileName()).arg(editedSuffix));
+}
+
+bool UEFITool::verifyBuiltImage(const UByteArray & image, QString & failure)
+{
+    TreeModel verifyModel;
+    FfsParser verifyParser(&verifyModel);
+    const USTATUS status = verifyParser.parse(image);
+    const std::vector<InvariantViolation> violations = ParserInvariants(&verifyModel).verify(image);
+
+    QStringList problems;
+    const int maxListed = MAX_VIOLATIONS_LISTED;
+    if (status != U_SUCCESS)
+        problems << tr("The parser reports %1").arg(errorCodeToUString(status));
+    for (size_t i = 0; i < violations.size() && (int)i < maxListed; i++)
+        problems << tr("%1: %2").arg(violations[i].rule).arg(violations[i].text);
+    if (violations.size() > (size_t)maxListed)
+        problems << tr("%1 more invariant violations are not listed").arg((int)violations.size() - maxListed);
+
+    const int expected = countKeptItems(model, model->index(0, 0));
+    const int actual = countAllItems(&verifyModel, verifyModel.index(0, 0));
+    if (expected != actual)
+        problems << tr("The rebuilt image holds %1 items, but the edited tree keeps %2").arg(actual).arg(expected);
+
+    if (ffsParser && ffsParser->getSecurityInfo() != verifyParser.getSecurityInfo())
+        problems << tr("The security information of the rebuilt image differs from the opened one, so a "
+                       "protected range or a Boot Guard structure no longer matches its hash");
+
+    if (ffsParser) {
+        const std::vector<Message> openedMessages = ffsParser->getMessages();
+        const std::vector<Message> builtMessages = verifyParser.getMessages();
+        for (size_t i = 0; i < builtMessages.size(); i++) {
+            const bool fitProblem = builtMessages[i].text.contains(QStringLiteral("FIT entry"))
+                && builtMessages[i].text.contains(QStringLiteral("not found"));
+            if (!fitProblem)
+                continue;
+            bool alreadyReported = false;
+            for (size_t j = 0; j < openedMessages.size() && !alreadyReported; j++)
+                alreadyReported = openedMessages[j].text == builtMessages[i].text;
+            if (!alreadyReported)
+                problems << builtMessages[i].text;
+        }
+    }
+
+    failure = problems.join(QStringLiteral("\n"));
+    return problems.isEmpty();
+}
+
+void UEFITool::saveImageFile()
+{
+    if (!model || !ffsBuilder || !model->rowCount())
+        return;
+
+    QStringList protectedEdits;
+    collectProtectedEdits(model, model->index(0, 0), protectedEdits);
+    if (!protectedEdits.isEmpty()) {
+        const QMessageBox::StandardButton answer = QMessageBox::warning(
+            this, tr("Boot Guard protected range"),
+            tr("The edit changes items in a range that Boot Guard or the vendor hashes:\n\n%1\n\n"
+               "The machine may refuse to boot. Save anyway?")
+                .arg(protectedEdits.join(QStringLiteral("\n"))),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+    }
+
+    ffsBuilder->clearMessages();
+    UByteArray image;
+    const USTATUS result = ffsBuilder->build(model->index(0, 0), image);
+    if (result || image.isEmpty()) {
+        showBuilderMessages();
+        QString reason = tr("The built image is empty");
+        if (result)
+            reason = errorCodeToUString(result);
+        QMessageBox::critical(this, tr("Saving failed"), reason, QMessageBox::Ok);
+        return;
+    }
+
+    QString verificationFailure;
+    const bool verified = verifyBuiltImage(image, verificationFailure);
+    if (!verified) {
+        const QMessageBox::StandardButton answer = QMessageBox::warning(
+            this, tr("The rebuilt image failed verification"),
+            tr("The image may brick the machine when flashed:\n\n%1\n\nWrite it anyway?").arg(verificationFailure),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
+    }
+
+    const QFileInfo fileInfo(parsedImagePath);
+    QString defaultPath = fileInfo.absolutePath() + QDir::separator() + fileInfo.completeBaseName() + "_modified";
+    if (fileInfo.suffix().isEmpty())
+        defaultPath += ".bin";
+    else
+        defaultPath += "." + fileInfo.suffix();
+    const QString path =
+        QFileDialog::getSaveFileName(this, tr("Save the modified image to file"), defaultPath,
+                                     tr("Firmware images (*.bin *.rom *.fd *.cap);;All files (*)"));
+    if (path.trimmed().isEmpty())
+        return;
+
+    QFile outputFile(path);
+    if (!outputFile.open(QFile::WriteOnly)) {
+        QMessageBox::critical(this, tr("Saving failed"), tr("Can't open the output file for writing"),
+                              QMessageBox::Ok);
+        return;
+    }
+    outputFile.resize(0);
+    outputFile.write(image);
+    outputFile.close();
+
+    imageEdited = false;
+    updateWindowTitle();
+    if (!ffsBuilder->getMessages().empty())
+        showBuilderMessages();
+    QString savedMessage = tr("Saved without verification: %1").arg(QFileInfo(path).fileName());
+    if (verified)
+        savedMessage = tr("Saved and verified: %1").arg(QFileInfo(path).fileName());
+    ui->statusBar->showMessage(savedMessage, STATUS_MESSAGE_TIMEOUT);
+}
+
+void UEFITool::verifyImage()
+{
+    if (!model || !ffsBuilder || !model->rowCount())
+        return;
+
+    ffsBuilder->clearMessages();
+    UByteArray image;
+    const USTATUS result = ffsBuilder->build(model->index(0, 0), image);
+    if (result || image.isEmpty()) {
+        showBuilderMessages();
+        QString reason = tr("The built image is empty");
+        if (result)
+            reason = errorCodeToUString(result);
+        QMessageBox::critical(this, tr("Verification failed"), reason, QMessageBox::Ok);
+        return;
+    }
+
+    QString failure;
+    if (verifyBuiltImage(image, failure))
+        QMessageBox::information(this, tr("Verification passed"),
+                                 tr("The rebuilt image parses cleanly, its tree invariants hold and its item "
+                                    "count matches the edited tree."),
+                                 QMessageBox::Ok);
+    else
+        QMessageBox::warning(this, tr("Verification failed"),
+                             tr("The image may brick the machine when flashed:\n\n%1").arg(failure),
+                             QMessageBox::Ok);
+}
 
 void UEFITool::onDockStateChange()
 {
@@ -1186,9 +1848,10 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
     const QFileInfo fileInfo = QFileInfo(path);
     parsedImage = buffer;
     parsedImagePath = path;
+    imageEdited = false;
 
     init();
-    setWindowTitle(tr("UEFITool %1 - %2").arg(version).arg(fileInfo.fileName()));
+    updateWindowTitle();
 
     // Parse the image
     parsing = true;
@@ -1217,6 +1880,12 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
 
     // Enable search
     ui->actionSearch->setEnabled(true);
+    ui->actionVariableEditor->setEnabled(true);
+    ui->actionSaveImageFile->setEnabled(true);
+    ui->actionVerifyImage->setEnabled(true);
+    ui->actionIdentityInfo->setEnabled(true);
+    ui->actionCompareImages->setEnabled(true);
+    ui->actionGenerateReport->setEnabled(true);
     // The brute-force search runs once for an opened image
     ui->actionBruteForce->setEnabled(!ffsParser->getBruteForce());
 
@@ -1655,8 +2324,12 @@ void UEFITool::contextMenuEvent(QContextMenuEvent* event)
         const int hashes = (int)actions.indexOf(ui->menuHashActions->menuAction());
         actions.insert(hashes, ui->actionSelectReferencedItem);
         actions.insert(hashes + 1, &itemSeparator);
-        QMenu::exec(
-            actions << &treeSeparator << ui->actionExpandItemRecursively << ui->actionCollapseItemRecursively, gp);
+        QMenu::exec(actions
+                        << &treeSeparator
+                        << ui->actionExpandItemRecursively
+                        << ui->actionCollapseItemRecursively
+                        << repairGuideItemAction,
+                    gp);
     }
 }
 
@@ -1857,6 +2530,179 @@ void UEFITool::exportDiscoveredKeys()
                                                 tr("PEM files (*.pem);;All files (*)"));
     if (!path.isEmpty() && keyDatabaseExportToFile(path, keys) != U_SUCCESS)
         QMessageBox::critical(this, tr("Export failed"), tr("Can't write %1").arg(path), QMessageBox::Ok);
+}
+
+void UEFITool::variableEditor()
+{
+    if (!model || !ffsOps)
+        return;
+    VariableEditorDialog dialog(model, ffsOps, this);
+    dialog.exec();
+}
+
+void UEFITool::showIdentityInfo()
+{
+    if (!model)
+        return;
+
+    const std::vector<IdentityField> fields = findIdentityFields(*model);
+    if (fields.empty()) {
+        QMessageBox::information(this, tr("Identity information"),
+                                 tr("No MSDM key, SMBIOS identity or GbE MAC was found in this image."),
+                                 QMessageBox::Ok);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Identity information"));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QTableWidget* table = new QTableWidget(&dialog);
+    table->setColumnCount(IDENTITY_TABLE_COLUMNS);
+    table->setHorizontalHeaderLabels(
+        QStringList() << tr("Category") << tr("Name") << tr("Value") << tr("Offset") << tr("Source"));
+    table->setRowCount((int)fields.size());
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->horizontalHeader()->setStretchLastSection(true);
+
+    for (size_t i = 0; i < fields.size(); i++) {
+        UString source = model->name(fields[i].item);
+        if (!model->text(fields[i].item).isEmpty())
+            source += UString(" ") + model->text(fields[i].item);
+        QString offsetText;
+        if (fields[i].hasOffset)
+            offsetText = usprintf("%08Xh", (UINT32)fields[i].offset);
+        else
+            offsetText = tr("compressed");
+        const QStringList columns =
+            QStringList() << fields[i].category << fields[i].name << fields[i].value << offsetText << source;
+        for (int j = 0; j < columns.size(); j++)
+            table->setItem((int)i, j, new QTableWidgetItem(columns[j]));
+    }
+    resizeTableColumns(table);
+    layout->addWidget(table);
+
+    QHBoxLayout* buttons = new QHBoxLayout;
+    QPushButton* copyValue = new QPushButton(tr("Copy value"), &dialog);
+    QPushButton* copyAll = new QPushButton(tr("Copy all"), &dialog);
+    QDialogButtonBox* close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(copyValue, &QPushButton::clicked, &dialog, [table] {
+        const int row = table->currentRow();
+        if (row >= 0 && table->item(row, 2))
+            QApplication::clipboard()->setText(table->item(row, 2)->text());
+    });
+    connect(copyAll, &QPushButton::clicked, &dialog, [table] {
+        QStringList lines;
+        for (int row = 0; row < table->rowCount(); row++) {
+            QStringList cells;
+            for (int column = 0; column < table->columnCount(); column++) {
+                const QTableWidgetItem* item = table->item(row, column);
+                QString text;
+                if (item)
+                    text = item->text();
+                cells << text;
+            }
+            lines << cells.join(QStringLiteral("\t"));
+        }
+        QApplication::clipboard()->setText(lines.join(QStringLiteral("\n")));
+    });
+    buttons->addWidget(copyValue);
+    buttons->addWidget(copyAll);
+    buttons->addStretch();
+    buttons->addWidget(close);
+    layout->addLayout(buttons);
+    dialog.resize(IDENTITY_DIALOG_WIDTH, IDENTITY_DIALOG_HEIGHT);
+    dialog.exec();
+}
+
+void UEFITool::compareWithImage()
+{
+    if (!model)
+        return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Select the image to compare with"), openImageDir,
+        tr("Firmware images (*.bin *.rom *.fd *.cap *.scap *.bio *.wph *.dec);;All files (*)"));
+    if (path.isEmpty())
+        return;
+    QFile inputFile(path);
+    if (!inputFile.open(QFile::ReadOnly)) {
+        QMessageBox::critical(this, tr("Comparison failed"), tr("Can't open the image to compare"),
+                              QMessageBox::Ok);
+        return;
+    }
+    const QByteArray bytes = inputFile.readAll();
+    inputFile.close();
+
+    TreeModel otherModel;
+    FfsParser otherParser(&otherModel);
+    (void)otherParser.parse(UByteArray(bytes.constData(), bytes.size()));
+    if (otherModel.rowCount() == 0) {
+        QMessageBox::critical(this, tr("Comparison failed"),
+                              tr("The image to compare could not be parsed, or holds no items"), QMessageBox::Ok);
+        return;
+    }
+
+    const std::vector<ImageDifference> differences = compareImages(*model, otherModel);
+    if (differences.empty()) {
+        QMessageBox::information(this, tr("Comparison"),
+                                 tr("No item differs between this image and %1.").arg(QFileInfo(path).fileName()),
+                                 QMessageBox::Ok);
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(
+        tr("Comparison with %1 (%2 differences)").arg(QFileInfo(path).fileName()).arg(differences.size()));
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+    QTableWidget* table = new QTableWidget(&dialog);
+    table->setColumnCount(COMPARE_TABLE_COLUMNS);
+    table->setHorizontalHeaderLabels(
+        QStringList() << tr("Change") << tr("Type") << tr("Name") << tr("Base/path") << tr("Detail"));
+    table->setRowCount((int)differences.size());
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->horizontalHeader()->setStretchLastSection(true);
+    for (size_t i = 0; i < differences.size(); i++) {
+        const QStringList columns = QStringList()
+            << differences[i].kind
+            << differences[i].itemType
+            << differences[i].name
+            << differences[i].where
+            << differences[i].detail;
+        for (int j = 0; j < columns.size(); j++)
+            table->setItem((int)i, j, new QTableWidgetItem(columns[j]));
+    }
+    resizeTableColumns(table);
+    layout->addWidget(table);
+
+    QHBoxLayout* buttons = new QHBoxLayout;
+    QPushButton* copyAll = new QPushButton(tr("Copy all"), &dialog);
+    QDialogButtonBox* close = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(copyAll, &QPushButton::clicked, &dialog, [table] {
+        QStringList lines;
+        for (int row = 0; row < table->rowCount(); row++) {
+            QStringList cells;
+            for (int column = 0; column < table->columnCount(); column++) {
+                const QTableWidgetItem* item = table->item(row, column);
+                QString text;
+                if (item)
+                    text = item->text();
+                cells << text;
+            }
+            lines << cells.join(QStringLiteral("\t"));
+        }
+        QApplication::clipboard()->setText(lines.join(QStringLiteral("\n")));
+    });
+    buttons->addWidget(copyAll);
+    buttons->addStretch();
+    buttons->addWidget(close);
+    layout->addLayout(buttons);
+    dialog.resize(COMPARE_DIALOG_WIDTH, COMPARE_DIALOG_HEIGHT);
+    dialog.exec();
 }
 
 void UEFITool::generateReport()
