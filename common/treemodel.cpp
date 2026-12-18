@@ -27,8 +27,15 @@ QVariant TreeModel::data(const UModelIndex & index, int role) const
     if (role == Qt::DisplayRole) {
         return item->data(index.column()).toLocal8Bit();
     }
+    if (role == Qt::ToolTipRole) {
+        // A narrow tree cuts the name, so the tooltip carries the whole name and the text that follows it
+        UString value = item->data(index.column());
+        if (index.column() == 0 && !item->text().isEmpty())
+            value += UString(" ") + item->text();
+        return value.toLocal8Bit();
+    }
 #if defined(QT_GUI_LIB)
-    else if (role == Qt::BackgroundRole) {
+    if (role == Qt::BackgroundRole) {
         if (markingEnabledFlag && marking(index) != BootGuardMarking::None) {
             switch (marking(index)) {
                 case BootGuardMarking::BootGuardFullyInRange:
@@ -44,7 +51,7 @@ QVariant TreeModel::data(const UModelIndex & index, int role) const
         }
     }
 #endif
-    else if (role == Qt::UserRole) {
+    if (role == Qt::UserRole) {
         return item->info().toLocal8Bit();
     }
 

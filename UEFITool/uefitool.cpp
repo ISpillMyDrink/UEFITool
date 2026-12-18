@@ -29,6 +29,7 @@
 #include <QStyleHints>
 #endif
 #include <QCheckBox>
+#include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
@@ -39,6 +40,10 @@
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
 
+const int MIN_WINDOW_WIDTH = 1000;
+const int MIN_WINDOW_HEIGHT = 640;
+const int INFO_DOCK_MIN_WIDTH = 240;
+const int INFO_DOCK_MAX_WIDTH = 420;
 const int STATUS_MESSAGE_TIMEOUT = 5000;
 const int TRANSPLANT_MESSAGE_TIMEOUT = 8000;
 const int DONOR_DIALOG_WIDTH = 760;
@@ -117,6 +122,24 @@ static int countAllItems(const TreeModel* tree, const QModelIndex & index)
     return count;
 }
 
+static void countImageItems(const TreeModel* tree, const QModelIndex & index, int & regions, int & volumes,
+                            int & files, int & edits)
+{
+    if (!index.isValid())
+        return;
+    switch (tree->type(index)) {
+        case Types::Region: regions++; break;
+        case Types::Volume: volumes++; break;
+        case Types::File:   files++; break;
+        default:            break;
+    }
+    const UINT8 action = tree->action(index);
+    if (action == Actions::Replace || action == Actions::Remove || action == Actions::Erase)
+        edits++;
+    for (int i = 0; i < tree->rowCount(index); i++)
+        countImageItems(tree, tree->index(i, 0, index), regions, volumes, files, edits);
+}
+
 static bool hasMarkedAncestor(const TreeModel* tree, const QModelIndex & index)
 {
     for (QModelIndex current = index; current.isValid(); current = current.parent()) {
@@ -163,14 +186,28 @@ UEFITool::UEFITool(QWidget* parent)
       markingEnabled(false),
       bruteForceRequested(false),
       parsing(false),
-      imageEdited(false)
+      imageEdited(false),
+      statusSummaryLabel(NULL)
 {
     clipboard = QApplication::clipboard();
 
     // Create UI
     ui->setupUi(this);
+    setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
     setStyle(new DockProxyStyle(style()));
     setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
+    statusSummaryLabel = new QLabel(tr("No image opened"), this);
+    ui->statusBar->addPermanentWidget(statusSummaryLabel);
+    // The inspector shows short values, so it must not take the room the trees need
+    ui->infoDock->setMinimumWidth(INFO_DOCK_MIN_WIDTH);
+    ui->infoDock->setMaximumWidth(INFO_DOCK_MAX_WIDTH);
+    // A dock closed by the user comes back through the View menu, not only through Reset docks layout
+    QMenu* docksMenu = ui->menuView->addMenu(tr("Docks"));
+    QDockWidget* toggleableDocks[] = { ui->structureTreeDock,  ui->infoDock,           ui->hexViewDock,
+                                       ui->parserMessagesDock, ui->securityDock,       ui->finderMessagesDock,
+                                       ui->bruteForceDock,     ui->builderMessagesDock };
+    for (size_t i = 0; i < sizeof(toggleableDocks) / sizeof(toggleableDocks[0]); i++)
+        docksMenu->addAction(toggleableDocks[i]->toggleViewAction());
     ui->hexViewWidgetContents->layout()->addWidget(&selectedHexView);
     dockTimer.setSingleShot(true);
     searchDialog = new SearchDialog(this);
@@ -1477,6 +1514,7 @@ void UEFITool::updateWindowTitle()
 {
     if (parsedImagePath.isEmpty()) {
         setWindowTitle(tr("UEFITool %1").arg(version));
+        updateStatusSummary();
         return;
     }
     const QFileInfo fileInfo(parsedImagePath);
@@ -1484,6 +1522,58 @@ void UEFITool::updateWindowTitle()
     if (imageEdited)
         editedSuffix = tr(" *");
     setWindowTitle(tr("UEFITool %1 - %2%3").arg(version).arg(fileInfo.fileName()).arg(editedSuffix));
+    updateStatusSummary();
+}
+
+void UEFITool::updateStatusSummary()
+{
+    if (!statusSummaryLabel)
+        return;
+    if (!model || model->rowCount() == 0) {
+        statusSummaryLabel->setText(tr("No image opened"));
+        return;
+    }
+
+    int regions = 0;
+    int volumes = 0;
+    int files = 0;
+    int edits = 0;
+    countImageItems(model, model->index(0, 0), regions, volumes, files, edits);
+    const double megabytes = parsedImage.size() / (1024.0 * 1024.0);
+    statusSummaryLabel->setText(tr("%1 MB | %2 regions | %3 volumes | %4 files | %5 edits")
+                                    .arg(QString::number(megabytes, 'f', 1))
+                                    .arg(regions)
+                                    .arg(volumes)
+                                    .arg(files)
+                                    .arg(edits));
+}
+
+void UEFITool::closeEvent(QCloseEvent* event)
+{
+    if (!model || !imageEdited) {
+        event->accept();
+        return;
+    }
+
+    QMessageBox box(QMessageBox::Question, tr("Unsaved changes"),
+                    tr("The image has edits that are not saved. Save them before closing?"),
+                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
+    box.setDefaultButton(QMessageBox::Save);
+    const int answer = box.exec();
+    if (answer == QMessageBox::Save) {
+        saveImageFile();
+        // A cancelled save dialog leaves the edits in place, and the window open
+        if (imageEdited)
+            event->ignore();
+        else
+            event->accept();
+    }
+    else if (answer == QMessageBox::Discard) {
+        event->accept();
+    }
+    else {
+        event->ignore();
+    }
 }
 
 bool UEFITool::verifyBuiltImage(const UByteArray & image, QString & failure)
@@ -1720,7 +1810,9 @@ void UEFITool::enableDock(QDockWidget* const dock, const bool enable)
     if (!dock)
         return;
 
+    // An empty dock is hidden instead of left as a grey tab, so the bottom strip only shows what has content
     dock->setEnabled(enable);
+    dock->setVisible(enable);
     updateDock(dock);
 }
 
@@ -1780,7 +1872,8 @@ void UEFITool::resetDocks()
         dock->widget()->setContentsMargins(0, 0, 0, 0);
         dock->widget()->layout()->setContentsMargins(margins);
         dock->setWindowFlags(dock->windowFlags() | Qt::WindowTitleHint);
-        dock->setHidden(false);
+        if (dock->isEnabled())
+            dock->setHidden(false);
         updateDock(dock);
     }
 }
@@ -1841,9 +1934,48 @@ void UEFITool::openImageFile(QString path)
     parseImage(buffer, path);
 }
 
+void UEFITool::addParseAsActions(QMenu & parseAsMenu, UINT8 & pendingForcedParse)
+{
+    const struct {
+        const char* label;
+        UINT8 type;
+    } forcedEntries[] = {
+        { "Intel image", FfsParser::ForcedParseIntelImage },
+        { "AMD image", FfsParser::ForcedParseAmdImage },
+        { "UEFI image (FFS)", FfsParser::ForcedParseUefiImage },
+        { "GbE region", FfsParser::ForcedParseGbeRegion },
+        { "ME region", FfsParser::ForcedParseMeRegion },
+        { "BIOS region", FfsParser::ForcedParseBiosRegion },
+        { "EC region", FfsParser::ForcedParseEcRegion },
+        { "Microcode region", FfsParser::ForcedParseMicrocodeRegion },
+    };
+    for (size_t i = 0; i < sizeof(forcedEntries) / sizeof(forcedEntries[0]); i++) {
+        QAction* action = parseAsMenu.addAction(tr(forcedEntries[i].label));
+        const UINT8 forcedType = forcedEntries[i].type;
+        connect(action, &QAction::triggered, this,
+                [&pendingForcedParse, forcedType] { pendingForcedParse = forcedType; });
+    }
+}
+
+void UEFITool::parseImageAs(const UINT8 forcedType)
+{
+    if (!ffsParser || parsedImage.isEmpty() || parsedImagePath.isEmpty())
+        return;
+    if (imageEdited) {
+        const QMessageBox::StandardButton answer =
+            QMessageBox::warning(this, tr("Parse the image again"),
+                                 tr("Parsing the image as another type discards the edits that are not saved. "
+                                    "Go on?"),
+                                 QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Discard)
+            return;
+    }
+    parseImage(parsedImage, parsedImagePath, forcedType);
+}
+
 // The bytes and path of the image parsed last are kept, also when its parse fails, so a brute-force search runs
 // on the same bytes, whatever the file holds by then
-void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
+void UEFITool::parseImage(const QByteArray & buffer, const QString & path, const UINT8 forcedType)
 {
     const QFileInfo fileInfo = QFileInfo(path);
     parsedImage = buffer;
@@ -1853,25 +1985,34 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
     init();
     updateWindowTitle();
 
-    // Parse the image
+    // Parse the image, as the automatic detection decides or as the user forced it
     parsing = true;
     progressTimer.start();
-    USTATUS result = ffsParser->parse(buffer);
+    USTATUS result = U_SUCCESS;
+    if (forcedType == FfsParser::ForcedParseAuto)
+        result = ffsParser->parse(buffer);
+    else
+        result = ffsParser->parseAs(buffer, forcedType);
     parsing = false;
     ui->statusBar->clearMessage();
     showParserMessages();
     showBruteForceFinds();
-    if (result) {
+    if (result && (forcedType == FfsParser::ForcedParseAuto || model->rowCount(QModelIndex()) == 0)) {
         // The tree shows what the parse got to, and the search can find more in an image the parse fails on
         const bool anyItem = model->rowCount(QModelIndex()) > 0;
         enableDock(ui->structureTreeDock, anyItem);
         ui->actionBruteForce->setEnabled(!ffsParser->getBruteForce() && anyItem);
         QMessageBox::critical(this, tr("Image parsing failed"), errorCodeToUString(result), QMessageBox::Ok);
+        // A forced parse that found nothing puts the automatic one back, so the tree is never lost
+        if (forcedType != FfsParser::ForcedParseAuto)
+            parseImage(buffer, path);
         return;
     }
-    else {
+    if (result)
+        // The chosen parser found items but reported a problem, which its messages explain
+        ui->statusBar->showMessage(tr("Parsed with errors: %1").arg(fileInfo.fileName()));
+    else
         ui->statusBar->showMessage(tr("Opened: %1").arg(fileInfo.fileName()));
-    }
     ffsParser->outputInfo();
     enableDock(ui->structureTreeDock, true);
 
@@ -1916,6 +2057,7 @@ void UEFITool::parseImage(const QByteArray & buffer, const QString & path)
     QModelIndex root = model->index(0, 0, QModelIndex());
     ui->structureTreeView->selectionModel()->select(
         root, QItemSelectionModel::Select | QItemSelectionModel::Rows | QItemSelectionModel::Clear);
+    updateStatusSummary();
 
     // After a brute-force search its tab is in front, over the FIT and security ones filled after it, the tree
     // shows the first item it found, and the status bar how many items it found, as its last message does
@@ -2324,12 +2466,30 @@ void UEFITool::contextMenuEvent(QContextMenuEvent* event)
         const int hashes = (int)actions.indexOf(ui->menuHashActions->menuAction());
         actions.insert(hashes, ui->actionSelectReferencedItem);
         actions.insert(hashes + 1, &itemSeparator);
-        QMenu::exec(actions
-                        << &treeSeparator
-                        << ui->actionExpandItemRecursively
-                        << ui->actionCollapseItemRecursively
-                        << repairGuideItemAction,
-                    gp);
+
+        // A root item is the whole opened file, so it can be tried as each structure the automatic detection
+        // could have mistaken it for. The chosen parser still has to accept the bytes
+        QMenu parseAsMenu(tr("Parse image as"), this);
+        QAction* rootSeparator = nullptr;
+        UINT8 pendingForcedParse = FfsParser::ForcedParseAuto;
+        if (!index.parent().isValid()) {
+            addParseAsActions(parseAsMenu, pendingForcedParse);
+            rootSeparator = new QAction(nullptr);
+            rootSeparator->setSeparator(true);
+            actions << rootSeparator << parseAsMenu.menuAction();
+        }
+
+        actions
+            << &treeSeparator
+            << ui->actionExpandItemRecursively
+            << ui->actionCollapseItemRecursively
+            << repairGuideItemAction;
+        QMenu::exec(actions, gp);
+        delete rootSeparator;
+
+        // The submenu actions only record the choice; the parse runs after the menu is gone
+        if (pendingForcedParse != FfsParser::ForcedParseAuto)
+            parseImageAs(pendingForcedParse);
     }
 }
 
@@ -2358,6 +2518,8 @@ void UEFITool::readSettings()
         2, settings.value("tree/columnWidth2", ui->structureTreeView->columnWidth(2)).toInt());
     ui->structureTreeView->setColumnWidth(
         3, settings.value("tree/columnWidth3", ui->structureTreeView->columnWidth(3)).toInt());
+    ui->structureTreeView->setColumnWidth(
+        4, settings.value("tree/columnWidth4", ui->structureTreeView->columnWidth(4)).toInt());
     // Docks are locked unless the user unlocked them, so a stray drag can't take one apart from the others
     ui->actionLockDocks->setChecked(settings.value("mainWindow/docksLocked", true).toBool());
     openImageDir = settings.value("paths/openImageDir", ".").toString();
@@ -2381,7 +2543,17 @@ void UEFITool::readSettings()
 #endif
     currentFont = QFont(fontName, fontSize);
     currentFont.setStyleHint(QFont::Monospace);
-    QApplication::setFont(currentFont);
+    // Only the trees and the raw text keep the monospace font; menus, buttons and dialogs use the desktop font
+    QWidget* monospaceWidgets[] = { ui->structureTreeView,
+                                    ui->infoEdit,
+                                    ui->securityEdit,
+                                    ui->parserMessagesListWidget,
+                                    ui->finderMessagesListWidget,
+                                    ui->builderMessagesListWidget };
+    for (size_t i = 0; i < sizeof(monospaceWidgets) / sizeof(monospaceWidgets[0]); i++) {
+        if (monospaceWidgets[i])
+            monospaceWidgets[i]->setFont(currentFont);
+    }
     QFont hexFont = currentFont;
     hexFont.setStretch(QFont::SemiCondensed);
     selectedHexView.setFont(hexFont);
@@ -2399,6 +2571,7 @@ void UEFITool::writeSettings()
     settings.setValue("tree/columnWidth1", ui->structureTreeView->columnWidth(1));
     settings.setValue("tree/columnWidth2", ui->structureTreeView->columnWidth(2));
     settings.setValue("tree/columnWidth3", ui->structureTreeView->columnWidth(3));
+    settings.setValue("tree/columnWidth4", ui->structureTreeView->columnWidth(4));
     settings.setValue("mainWindow/docksLocked", ui->actionLockDocks->isChecked());
     settings.setValue("mainWindow/fontName", currentFont.family());
     settings.setValue("mainWindow/fontSize", currentFont.pointSize());

@@ -56,6 +56,8 @@
 
 
 class BruteForceFindsDelegate;
+class QCloseEvent;
+class QLabel;
 
 namespace Ui {
 class UEFITool;
@@ -221,15 +223,21 @@ private:
     BruteForceFindsDelegate* findsDelegate;
     QAction* repairGuideAction;
     QAction* repairGuideItemAction;
+    QLabel* statusSummaryLabel;
 
     static bool parseProgress(void* context, const UINT8 phase, const UINT64 done, const UINT64 total);
-    void parseImage(const QByteArray & buffer, const QString & path);
+    void parseImage(const QByteArray & buffer, const QString & path,
+                    const UINT8 forcedType = FfsParser::ForcedParseAuto);
+    void parseImageAs(const UINT8 forcedType);
+    void addParseAsActions(QMenu & parseAsMenu, UINT8 & pendingForcedParse);
     void updateWindowTitle();
+    void updateStatusSummary();
 
     bool eventFilter(QObject* obj, QEvent* event);
     void dragEnterEvent(QDragEnterEvent* event);
     void dropEvent(QDropEvent* event);
     void contextMenuEvent(QContextMenuEvent* event);
+    void closeEvent(QCloseEvent* event) override;
     QMenu* itemMenu(const UINT8 type) const;
     void fillReferencedItems(const QModelIndex & current);
     void selectItem(const QModelIndex & index);

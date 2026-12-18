@@ -67,6 +67,11 @@ public:
 
 int main(int argc, char* argv[])
 {
+    // Qt 6 scales high-DPI displays by default; the Qt 5 Windows release has to be told, before the app exists
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+#endif
     UEFIToolApplication a(argc, argv);
     return a.startup();
 }
