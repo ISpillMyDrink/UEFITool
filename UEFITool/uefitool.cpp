@@ -696,7 +696,7 @@ void UEFITool::init()
     }
 
     // Set window title
-    setWindowTitle(tr("UEFITool %1").arg(version));
+    setWindowTitle(tr("UEFITool RS %1").arg(version));
 
     // Disable menus
     ui->actionSearch->setEnabled(false);
@@ -2205,8 +2205,8 @@ void UEFITool::eraseItem()
 void UEFITool::about()
 {
     QMessageBox::about(
-        this, tr("About UEFITool"),
-        tr("<b>UEFITool %1.</b><br><br>"
+        this, tr("About UEFITool RS"),
+        tr("<b>UEFITool RS %1.</b><br><br>"
            "Copyright (c) 2013-2026, Nikolaj (<b>CodeRush</b>) Schlej, Vitaly (<b>vit9696</b>) Cheptsov, <a href=https://github.com/LongSoft/UEFITool/graphs/contributors>et al</a>.<br><br>"
            "Program icon made by <a href=https://www.behance.net/alzhidkov>Alexander Zhidkov</a>.<br><br>"
            "GUI uses Qt made by <a href=https://www.qt.io>The Qt Company</a>.<br>"
@@ -2264,7 +2264,7 @@ void UEFITool::exit()
 void UEFITool::updateWindowTitle()
 {
     if (parsedImagePath.isEmpty()) {
-        setWindowTitle(tr("UEFITool %1").arg(version));
+        setWindowTitle(tr("UEFITool RS %1").arg(version));
         updateStatusSummary();
         return;
     }
@@ -2272,7 +2272,7 @@ void UEFITool::updateWindowTitle()
     QString editedSuffix;
     if (imageEdited)
         editedSuffix = tr(" *");
-    setWindowTitle(tr("UEFITool %1 - %2%3").arg(version).arg(fileInfo.fileName()).arg(editedSuffix));
+    setWindowTitle(tr("UEFITool RS %1 - %2%3").arg(version).arg(fileInfo.fileName()).arg(editedSuffix));
     updateStatusSummary();
 }
 

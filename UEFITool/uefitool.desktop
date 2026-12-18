@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=UEFITool
+Name=UEFITool RS
 Comment=UEFI firmware image viewer and editor
-Exec=uefitool
+Exec=uefitool %F
 Icon=uefitool
 Terminal=false
 Categories=Development;System;Utility;HardwareSettings;Electronics;Engineering;

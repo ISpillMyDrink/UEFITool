@@ -17,8 +17,10 @@
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>UEFITool</string>
+	<key>CFBundleName</key>
+	<string>UEFITool RS</string>
 	<key>CFBundleGetInfoString</key>
-	<string>UEFITool</string>
+	<string>UEFITool RS</string>
 	<key>CFBundleIconFile</key>
 	<string>uefitool</string>
 	<key>CFBundleIdentifier</key>
