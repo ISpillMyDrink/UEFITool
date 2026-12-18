@@ -422,13 +422,21 @@ USTATUS MeParser::parseFptRegion(const UByteArray & region, const UModelIndex & 
 
         // The CRC32 covers the header and the entries, with its own field zeroed
         UByteArray covered = region.mid(romBypassVectorSize, sizeof(FPT_HEADER_21) + ptBodySize);
-        memset(covered.data() + offsetof(FPT_HEADER_21, HeaderCrc32), 0, sizeof(ptHeader21.HeaderCrc32));
-        const UINT32 calculated =
-            (UINT32)crc32(0, reinterpret_cast<const UINT8*>(covered.constData()), (UINT32)covered.size());
-        info += (calculated == ptHeader21.HeaderCrc32) ? UString(", valid")
-                                                       : usprintf(", invalid, should be %08Xh", calculated);
-        if (checksumValid)
-            *checksumValid = calculated == ptHeader21.HeaderCrc32;
+        const size_t crcOffset = offsetof(FPT_HEADER_21, HeaderCrc32);
+        if (covered.size() >= (int)(crcOffset + sizeof(ptHeader21.HeaderCrc32))) {
+            memset(covered.data() + crcOffset, 0, sizeof(ptHeader21.HeaderCrc32));
+            const UINT32 calculated =
+                (UINT32)crc32(0, reinterpret_cast<const UINT8*>(covered.constData()), (UINT32)covered.size());
+            info += (calculated == ptHeader21.HeaderCrc32) ? UString(", valid")
+                                                           : usprintf(", invalid, should be %08Xh", calculated);
+            if (checksumValid)
+                *checksumValid = calculated == ptHeader21.HeaderCrc32;
+        }
+        else {
+            info += UString(", invalid");
+            if (checksumValid)
+                *checksumValid = false;
+        }
     }
     // Default handling for all other versions, may be too generic in some corner cases
     else {

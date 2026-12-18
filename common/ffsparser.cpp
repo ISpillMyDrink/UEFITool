@@ -11276,7 +11276,7 @@ USTATUS FfsParser::pspParseDirectory(const UByteArray & amdImage, const UINT32 o
     switch (type) {
         case Subtypes::PSPDirectory:
         case Subtypes::BIOSDirectory: {
-            AMD_PSPBIOS_COMMON_HEADER hdr;
+            AMD_PSPBIOS_COMMON_HEADER hdr = { };
             (void)reader.read(offset, hdr);
             spiEraseBlockSize = 4096 << (hdr.Version ? hdr.v1.SpiBlockSize : hdr.SpiBlockSize);
             additionalInfoValid = spiEraseBlockSize < (UINT32)amdImage.size() / 2;
@@ -11291,7 +11291,7 @@ USTATUS FfsParser::pspParseDirectory(const UByteArray & amdImage, const UINT32 o
             break;
         }
         default: {
-            AMD_PSP_COMBO_DIRECTORY_HEADER hdr;
+            AMD_PSP_COMBO_DIRECTORY_HEADER hdr = { };
             (void)reader.read(offset, hdr);
             headerSize = sizeof(AMD_PSP_COMBO_DIRECTORY_HEADER);
             numEntries = hdr.NumEntries;
@@ -11674,10 +11674,10 @@ USTATUS FfsParser::pspParseEFStructure(const UByteArray & amdImage, const UINT32
         // This complicated logic is only to get informed
         // about duplicated binaries properties are identical or not
         for (const auto & qf : quantiList) {
-            int nameDiff, typeDiff, subDiff, instDiff, romDiff, dirDiff, wrDiff, flagsDiff, rstDiff, cpyDiff,
-                roDiff, compDiff, regDiff, destDiff;
+            int nameDiff = 0, typeDiff = 0, subDiff = 0, instDiff = 0, romDiff = 0, dirDiff = 0, wrDiff = 0,
+                flagsDiff = 0, rstDiff = 0, cpyDiff = 0, roDiff = 0, compDiff = 0, regDiff = 0, destDiff = 0;
             bool first = true;
-            PSP_FILE_SPEC ref;
+            PSP_FILE_SPEC ref = { };
             for (const auto* f : qf) {
                 if (first) {
                     ref = *f;
