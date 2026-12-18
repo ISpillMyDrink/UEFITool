@@ -105,8 +105,12 @@ static UString smbiosString(const UByteArray & data, const UINT32 stringsStart, 
         position++;
     }
     const UINT32 start = position;
-    while (position < stringsEnd && data[position] != 0)
+    while (position < stringsEnd && data[position] != 0) {
+        const UINT8 c = (UINT8)data[position];
+        if (c < 0x20 || c == 0x7F)
+            return UString();
         position++;
+    }
     if (position == start)
         return UString();
     return uFromLatin1(data.constData() + start, position - start);
@@ -124,10 +128,12 @@ static UString smbiosUuid(const UByteArray & data, const UINT32 offset)
 // Parses the SMBIOS structures at a candidate offset, returning whether anything known was found
 static bool parseSmbiosStructures(const UByteArray & data, const UINT32 start, const UINT64 baseOffset,
                                   const bool hasOffset, const UModelIndex & item,
-                                  std::vector<IdentityField> & fields, bool & sawType0, int & knownCount)
+                                  std::vector<IdentityField> & fields, bool & sawType0, bool & sawType1,
+                                  int & knownCount)
 {
     UINT32 position = start;
     sawType0 = false;
+    sawType1 = false;
     knownCount = 0;
     while ((UINT64)position + 4 <= (UINT64)data.size()) {
         const UINT8 type = (UINT8)data[position];
@@ -147,6 +153,7 @@ static bool parseSmbiosStructures(const UByteArray & data, const UINT32 start, c
             break;
 
         const UINT64 structureOffset = baseOffset + position;
+        const size_t fieldsBefore = fields.size();
         UString category;
         if (type == 0 && length > 8) {
             category = UString("BIOS");
@@ -159,8 +166,10 @@ static bool parseSmbiosStructures(const UByteArray & data, const UINT32 start, c
             addIdentityField(fields, category, UString("Release date"),
                              smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 8]),
                              structureOffset, hasOffset, item);
-            sawType0 = true;
-            knownCount++;
+            if (fields.size() > fieldsBefore) {
+                sawType0 = true;
+                knownCount++;
+            }
         }
         else if (type == 1 && length > 7) {
             category = UString("System");
@@ -176,18 +185,22 @@ static bool parseSmbiosStructures(const UByteArray & data, const UINT32 start, c
             addIdentityField(fields, category, UString("Serial number"),
                              smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 7]),
                              structureOffset, hasOffset, item);
-            if (length >= 0x19)
-                addIdentityField(fields, category, UString("UUID"), smbiosUuid(data, position + 8),
-                                 structureOffset, hasOffset, item);
-            if (length > 0x19)
-                addIdentityField(fields, category, UString("SKU"),
-                                 smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 0x19]),
-                                 structureOffset, hasOffset, item);
-            if (length > 0x1A)
-                addIdentityField(fields, category, UString("Family"),
-                                 smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 0x1A]),
-                                 structureOffset, hasOffset, item);
-            knownCount++;
+            // A board whose strings all failed is random data; the binary UUID does not make it a table
+            if (fields.size() > fieldsBefore) {
+                if (length >= 0x19)
+                    addIdentityField(fields, category, UString("UUID"), smbiosUuid(data, position + 8),
+                                     structureOffset, hasOffset, item);
+                if (length > 0x19)
+                    addIdentityField(fields, category, UString("SKU"),
+                                     smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 0x19]),
+                                     structureOffset, hasOffset, item);
+                if (length > 0x1A)
+                    addIdentityField(fields, category, UString("Family"),
+                                     smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 0x1A]),
+                                     structureOffset, hasOffset, item);
+                sawType1 = true;
+                knownCount++;
+            }
         }
         else if (type == 2 && length > 8) {
             category = UString("Baseboard");
@@ -206,7 +219,8 @@ static bool parseSmbiosStructures(const UByteArray & data, const UINT32 start, c
             addIdentityField(fields, category, UString("Asset tag"),
                              smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 8]),
                              structureOffset, hasOffset, item);
-            knownCount++;
+            if (fields.size() > fieldsBefore)
+                knownCount++;
         }
         else if (type == 3 && length > 7) {
             category = UString("Chassis");
@@ -222,7 +236,8 @@ static bool parseSmbiosStructures(const UByteArray & data, const UINT32 start, c
             addIdentityField(fields, category, UString("Asset tag"),
                              smbiosString(data, stringsStart, stringsEnd, (UINT8)data[position + 7]),
                              structureOffset, hasOffset, item);
-            knownCount++;
+            if (fields.size() > fieldsBefore)
+                knownCount++;
         }
         else if (type == 11 && length > 4) {
             const UINT8 count = (UINT8)data[position + 4];
@@ -231,7 +246,8 @@ static bool parseSmbiosStructures(const UByteArray & data, const UINT32 start, c
                 addIdentityField(fields, UString("OEM"), usprintf("OEM string %u", i), value, structureOffset,
                                  hasOffset, item);
             }
-            knownCount++;
+            if (fields.size() > fieldsBefore)
+                knownCount++;
         }
         position = stringsEnd + 2;
     }
@@ -267,11 +283,18 @@ static void findSmbios(const TreeModel & model, const UModelIndex & item, const 
                                       (UINT32)position + 0x1F, (UINT32)position + 0x18 };
             for (size_t s = 0; s < sizeof(starts) / sizeof(starts[0]) && !found; s++) {
                 bool sawType0 = false;
+                bool sawType1 = false;
                 int known = 0;
+                std::vector<IdentityField> candidate;
                 if (starts[s] < (UINT32)data.size()
-                    && parseSmbiosStructures(data, starts[s], baseOffset, hasOffset, item, fields, sawType0,
-                                             known))
+                    && parseSmbiosStructures(data, starts[s], baseOffset, hasOffset, item, candidate, sawType0,
+                                             sawType1, known)
+                    && sawType0
+                    && sawType1
+                    && known >= 2) {
+                    fields.insert(fields.end(), candidate.begin(), candidate.end());
                     found = true;
+                }
             }
             position = data.indexOf(anchor, position + 1);
         }
@@ -281,11 +304,17 @@ static void findSmbios(const TreeModel & model, const UModelIndex & item, const 
     if (!found && namedSmbios) {
         for (UINT32 start = 0; start + 4 < (UINT32)data.size() && !found; start++) {
             bool sawType0 = false;
+            bool sawType1 = false;
             int known = 0;
-            if (parseSmbiosStructures(data, start, baseOffset, hasOffset, item, fields, sawType0, known)
+            std::vector<IdentityField> candidate;
+            if (parseSmbiosStructures(data, start, baseOffset, hasOffset, item, candidate, sawType0, sawType1,
+                                      known)
                 && sawType0
-                && known >= 2)
+                && sawType1
+                && known >= 2) {
+                fields.insert(fields.end(), candidate.begin(), candidate.end());
                 found = true;
+            }
         }
     }
 }

@@ -1884,6 +1884,23 @@ TEST_CASE("Identity fields decode the MSDM key, SMBIOS data and GbE MAC")
         if (gbeFields[i].category == "Network" && gbeFields[i].value == "00:11:22:33:44:55")
             macFound = true;
     CHECK(macFound);
+
+    // A control-character "string" in an SMBIOS-shaped blob is not identity data
+    std::string bogus(0x60, '\0');
+    bogus.replace(0, 4, "_SM_");
+    bogus[5] = 0x1F;     // Entry length, so the structures start at 1Fh
+    bogus[0x1F] = 0;     // Type 0, BIOS information
+    bogus[0x20] = 0x12;  // Length
+    bogus[0x1F + 4] = 1; // Vendor string
+    bogus[0x1F + 0x12] = 0x01;
+    bogus[0x1F + 0x13] = 0;
+    bogus[0x1F + 0x14] = 0;
+    const UByteArray bogusImage = toBytes(ffsVolume(
+        std::vector<std::string>(1, ffsFile(0x44, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, bogus)))));
+    TreeModel bogusModel;
+    FfsParser bogusParser(&bogusModel);
+    REQUIRE(bogusParser.parse(bogusImage) == U_SUCCESS);
+    CHECK(findIdentityFields(bogusModel).empty());
 }
 
 TEST_CASE("A raw section holding several ACPI definition blocks parses all of them")
