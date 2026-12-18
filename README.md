@@ -1,8 +1,8 @@
 # UEFITool RS
 
 UEFITool RS is a repair-shop fork of UEFITool, a viewer and editor of firmware images conforming to UEFI Platform
-Interface (PI) Specifications. The fork stays local and is not pushed to the upstream repository. The command-line
-tool names and the engine keep the `UEFITool` names for compatibility.
+Interface (PI) Specifications. This fork is distributed separately from the upstream LongSoft repository. The
+command-line tool names and the engine keep the `UEFITool` names for compatibility.
 
 ![UEFITool RS icon](UEFITool/icons/uefitool_64x64.png "UEFITool RS icon")
 
@@ -36,7 +36,7 @@ The new engine can rebuild an image in the tree after items were replaced or rem
 * **Patch bytes** in the full or body hex view of a volume, file, section or region, and apply the patch through the same parser the builder uses.
 * **Rebuild** marks an item and its parents for reconstruction without changing anything else.
 * **Save modified image** writes the rebuilt image to a file, recalculating file and volume checksums and recompressing LZMA and Tiano compressed sections. The result is parsed again and checked before it is written: parser status, tree invariants and item count must hold, and the protected ranges and Boot Guard structures are compared with the opened image.
-* **File > Identity information** decodes the MSDM Windows product key, SMBIOS BIOS/system/baseboard/chassis/OEM fields and the GbE MAC, with their image offsets and source items, and copies one value or the whole table.
+* **File > Identity information** decodes the MSDM Windows product key, SMBIOS BIOS/system/baseboard/chassis/OEM fields and the GbE MAC when the image carries them, with their image offsets and source items, and copies one value or the whole table.
 * **Transplant block from image** copies a GbE region, EC region or padding block from another parsed image. A GbE transplant keeps the checksum-valid donor bank, fills the spare bank with it and repairs both NVM checksums to 0xBABA; the status bar reports the target and donor offsets.
 * **File > Compare with image** lists the items added, removed, moved or changed between the opened image and another parsed image, by base address or tree path, with Copy all.
 
@@ -135,13 +135,13 @@ You can either use [pre-built binaries](https://github.com/LongSoft/UEFITool/rel
 
 ## Known issues
 
-* Image editing rebuilds the image from the tree, so a replacement must fit the free space of its volume, and sections compressed with Brotli can't be rebuilt. FIT rows whose targets moved are rewritten with the new addresses, the table checksum is repaired, and the VTF pointer follows a moved table; a protected FIT table or VTF is refused. Adding, removing or growing table rows is not supported yet. The old engine (`old_engine` branch) and the tools based on it (`UEFIReplace`, `UEFIPatch`) remain an alternative for their patch format and command-line interface.
+* Image editing rebuilds the image from the tree, so a replacement must fit the free space of its volume, and sections compressed with Brotli can't be rebuilt. The old engine (`old_engine` branch) and the tools based on it (`UEFIReplace`, `UEFIPatch`) remain an alternative for their patch format and command-line interface.
 * Some vendor-specific firmware update files can be opened incorrectly or can't be opened at all. This includes encrypted HP update files, Dell HDR containers, Dell EXE files that are not PFS or PKG, NSIS installers that carry a PFAT (extract the PFAT with 7-Zip first), some InsydeFlash FD files and so on. Enabling support for such files will require massive amount of reverse-engineering which is almost pointless because the updated image can be obtained from BIOS chip where it's already decrypted and unpacked.
 * Intel Firmware Interface Table (FIT) entries are relocated when an edit moves the components they point at, including the VTF pointer and table checksum. Adding, removing or growing rows is not supported yet. FIT contains pointers to various image components that must be loaded before executing the first CPU instruction from the BIOS chip. Those components include CPU microcode updates, binaries and settings used by BIOS Guard and Boot Guard technologies and some other stuff. More information on FIT can be obtained [here](https://edc.intel.com/content/www/us/en/design/products-and-solutions/software-and-services/firmware-and-bios/firmware-interface-table/firmware-interface-table/).
 * Windows builds of `UEFIExtract` and `UEFIFind` might encounter an issue with folder paths being longer than 260 bytes (`MAX_PATH`) on some input files (see [issue #363](https://github.com/LongSoft/UEFITool/issues/363)). This is a [known Windows limitation](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation?tabs=registry), that can be fixed by enabling long paths support via Windows Registry and adding a manifest to the executable file that requires such support. `UEFIExtract` has the required manifest additions since version `A67`, and the required registry file is provided by Microsoft on the page linked above, but this workaround is only available starting with Windows 10 version 1607.   
 
 ## GUID Database
 
-Every new release includes an update to the database of known UEFI-related GUIDs build with help of [Linux Vendor Firmware Service](https://fwupd.org).
+Every new release includes an update to the database of known UEFI-related GUIDs built with help of [Linux Vendor Firmware Service](https://fwupd.org).
 
 You can download the up-to-date version of that database using [this link](https://fwupd.org/lvfs/shards/export/csv).
