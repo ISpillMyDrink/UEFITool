@@ -260,7 +260,8 @@ public:
     UModelIndex addItem(const UINT32 offset, const UINT8 type, const UINT8 subtype, const UString & name,
                         const UString & text, const UString & info, const UByteArray & header,
                         const UByteArray & body, const UByteArray & tail, const ItemFixedState fixed,
-                        const UModelIndex & parent = UModelIndex(), const UINT8 mode = CREATE_MODE_APPEND);
+                        const UModelIndex & parent = UModelIndex(), const UINT8 mode = CREATE_MODE_APPEND,
+                        const bool allowEmpty = false);
 
     // While set, items appended to the parent of this item are inserted right before it instead,
     // so an area can be parsed into the gap before an item that is already in the tree

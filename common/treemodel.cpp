@@ -667,7 +667,7 @@ void TreeModel::setUncompressedData(const UModelIndex & index, const UByteArray 
 UModelIndex TreeModel::addItem(const UINT32 offset, const UINT8 type, const UINT8 subtype, const UString & name,
                                const UString & text, const UString & info, const UByteArray & header,
                                const UByteArray & body, const UByteArray & tail, const ItemFixedState fixed,
-                               const UModelIndex & parent, const UINT8 requestedMode)
+                               const UModelIndex & parent, const UINT8 requestedMode, const bool allowEmpty)
 {
     TreeItem* item = 0;
     TreeItem* parentItem = 0;
@@ -699,8 +699,9 @@ UModelIndex TreeModel::addItem(const UINT32 offset, const UINT8 type, const UINT
         }
     }
 
-    // Verify that the item has at least a single byte between its header, body and tail
-    if (header.isEmpty() && body.isEmpty() && tail.isEmpty()) {
+    // Verify that the item has at least a single byte between its header, body and tail. A synthetic item at the
+    // end of its parent may have none, because its content is uncompressed data set after it is added
+    if (!allowEmpty && header.isEmpty() && body.isEmpty() && tail.isEmpty()) {
         return UModelIndex();
     }
 

@@ -128,6 +128,7 @@ struct ParserContext : public MessageSource {
         : model(treeModel),
           nonPiParsing(true),
           bruteForce(false),
+          virtualViews(false),
           pfrRootKeyHashAlgorithm(0),
           firstPassProgress(NULL),
           firstPassProgressOwner(NULL),
@@ -150,6 +151,9 @@ struct ParserContext : public MessageSource {
     // Brute-force mode. The normal parse keeps the raw file and section bodies it saw, for the brute-force pass to
     // try as images, and that pass keeps the volume facts of the files it finds outside volumes
     bool bruteForce;
+    // Virtual views are flashable images assembled from a physical container, such as a PFAT full SPI image.
+    // They are only for the read-only Virtual tree of the GUI, not for the physical tree or the command-line tools
+    bool virtualViews;
     std::vector<UModelIndex> bruteForceImageBodies;
     std::map<const void*, VOLUME_RECORD> bruteForceFileFacts;
     // The Intel and AMD images the brute-force pass found in data of the image. They aren't the platform's

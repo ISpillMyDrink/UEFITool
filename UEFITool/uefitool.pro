@@ -168,6 +168,8 @@ HEADERS += uefitool.h \
  ../common/formats/uefi/uefi_file.h \
  ../common/formats/uefi/uefi_volume_entry.h \
  ../common/formats/uefi/uefi_vss.h \
+ ../common/formats/vendor/vendor_update.h \
+ ../common/sevenzip.h \
  ../common/treemodel.h \
  ../common/third-party/LZMA/LzmaCompress.h \
  ../common/third-party/LZMA/LzmaDecompress.h \
@@ -353,6 +355,26 @@ SOURCES += uefitool_main.cpp \
  ../common/formats/uefi/uefi_file.cpp \
  ../common/formats/uefi/uefi_volume_entry.cpp \
  ../common/formats/uefi/uefi_vss.cpp \
+ ../common/formats/vendor/vendor_update.cpp \
+ ../common/sevenzip.cpp \
+ ../common/third-party/7z/7zAlloc.c \
+ ../common/third-party/7z/7zArcIn.c \
+ ../common/third-party/7z/7zBuf.c \
+ ../common/third-party/7z/7zBuf2.c \
+ ../common/third-party/7z/7zCrc.c \
+ ../common/third-party/7z/7zCrcOpt.c \
+ ../common/third-party/7z/7zDec.c \
+ ../common/third-party/7z/7zStream.c \
+ ../common/third-party/7z/Bcj2.c \
+ ../common/third-party/7z/Delta.c \
+ ../common/third-party/7z/Lzma2Dec.c \
+ ../common/third-party/7z/XzDecSt.c \
+ ../common/third-party/7z/Xz.c \
+ ../common/third-party/7z/XzCrc64.c \
+ ../common/third-party/7z/XzCrc64Opt.c \
+ ../common/third-party/7z/Sha256.c \
+ ../common/third-party/7z/Sha256Opt.c \
+ ../common/third-party/7z/AllocSt.c \
  ../common/parserinvariants.cpp \
  ../common/resolver.cpp \
  ../common/ffsreport.cpp \

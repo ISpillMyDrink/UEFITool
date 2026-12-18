@@ -177,6 +177,17 @@ UString itemTypeToUString(const UINT8 type)
         case Types::DellEccTable:               return UString("Dell ECC table");
         case Types::DellRecordTable:            return UString("Dell record table");
         case Types::DellSistBlock:              return UString("Dell SIST block");
+        case Types::PfatBlock:                  return UString("PFAT block");
+        case Types::UcpModule:                  return UString("UCP module");
+        case Types::PhoenixTdkIndex:            return UString("Phoenix TDK index");
+        case Types::PhoenixTdkEntry:            return UString("Phoenix TDK entry");
+        case Types::DellPfsSection:             return UString("Dell PFS section");
+        case Types::DellPfsVolume:              return UString("Dell PFS volume");
+        case Types::DellPfsEntry:               return UString("Dell PFS entry");
+        case Types::InsydeSfx:                  return UString("Insyde SFX");
+        case Types::InsydeSfxFile:              return UString("SFX file");
+        case Types::DellPkgSection:             return UString("Dell PKG section");
+        case Types::DellPkgFile:                return UString("Dell PKG file");
         case Types::FujitsuPackedData:          return UString("Fujitsu packed data");
         case Types::HpBootBlock:                return UString("HP boot block");
         case Types::HpSignaturePage:            return UString("HP signature page");
@@ -207,44 +218,113 @@ UString itemSubtypeToUString(const UINT8 type, const UINT8 subtype)
         case Types::Image:
             if (subtype == Subtypes::IntelImage)
                 return UString("Intel");
-            else if (subtype == Subtypes::UefiImage)
+            if (subtype == Subtypes::UefiImage)
                 return UString("UEFI");
-            else if (subtype == Subtypes::AmdImage)
+            if (subtype == Subtypes::AmdImage)
                 return UString("AMD");
-            else if (subtype == Subtypes::MeUpdateImage)
+            if (subtype == Subtypes::MeUpdateImage)
                 return UString("ME");
+            if (subtype == Subtypes::VirtualImage)
+                return UString("Virtual");
             break;
         case Types::Padding:
             if (subtype == Subtypes::ZeroPadding)
                 return UString("Empty (00h)");
-            else if (subtype == Subtypes::OnePadding)
+            if (subtype == Subtypes::OnePadding)
                 return UString("Empty (FFh)");
-            else if (subtype == Subtypes::DataPadding)
+            if (subtype == Subtypes::DataPadding)
                 return UString("Non-empty");
             break;
         case Types::Volume:
             if (subtype == Subtypes::UnknownVolume)
                 return UString("Unknown");
-            else if (subtype == Subtypes::Ffs2Volume)
+            if (subtype == Subtypes::Ffs2Volume)
                 return UString("FFSv2");
-            else if (subtype == Subtypes::Ffs3Volume)
+            if (subtype == Subtypes::Ffs3Volume)
                 return UString("FFSv3");
-            else if (subtype == Subtypes::NvramVolume)
+            if (subtype == Subtypes::NvramVolume)
                 return UString("NVRAM");
-            else if (subtype == Subtypes::AppleMicrocodeVolume)
+            if (subtype == Subtypes::AppleMicrocodeVolume)
                 return UString("Apple microcode");
-            else if (subtype == Subtypes::PhoenixVolume)
+            if (subtype == Subtypes::PhoenixVolume)
                 return UString("Phoenix");
             break;
         case Types::Capsule:
             if (subtype == Subtypes::AptioSignedCapsule)
                 return UString("Aptio signed");
-            else if (subtype == Subtypes::AptioUnsignedCapsule)
+            if (subtype == Subtypes::AptioUnsignedCapsule)
                 return UString("Aptio unsigned");
-            else if (subtype == Subtypes::UefiCapsule)
+            if (subtype == Subtypes::UefiCapsule)
                 return UString("UEFI 2.0");
-            else if (subtype == Subtypes::ToshibaCapsule)
+            if (subtype == Subtypes::ToshibaCapsule)
                 return UString("Toshiba");
+            if (subtype == Subtypes::InsydeIflashCapsule)
+                return UString("Insyde iFlash");
+            if (subtype == Subtypes::AmiPfatCapsule)
+                return UString("AMI BIOS Guard PFAT");
+            if (subtype == Subtypes::AmiUcpCapsule)
+                return UString("AMI UCP");
+            if (subtype == Subtypes::VendorUpdateCapsule)
+                return UString("Vendor update");
+            break;
+        case Types::PfatBlock:
+            if (subtype == Subtypes::PfatUpdateBlock)
+                return UString("Block");
+            if (subtype == Subtypes::PfatScript)
+                return UString("Script");
+            if (subtype == Subtypes::PfatData)
+                return UString("Data");
+            if (subtype == Subtypes::PfatSignature)
+                return UString("Signature");
+            break;
+        case Types::UcpModule:
+            if (subtype == Subtypes::UcpGenericModule)
+                return UString("Module");
+            if (subtype == Subtypes::UcpInfoModule)
+                return UString("Info");
+            if (subtype == Subtypes::UcpNameListModule)
+                return UString("Name list");
+            if (subtype == Subtypes::UcpBiosModule)
+                return UString("BIOS");
+            if (subtype == Subtypes::UcpMeModule)
+                return UString("ME");
+            if (subtype == Subtypes::UcpEcModule)
+                return UString("EC");
+            if (subtype == Subtypes::UcpInsydeModule)
+                return UString("Insyde");
+            if (subtype == Subtypes::UcpNestedUcpModule)
+                return UString("Nested");
+            break;
+        case Types::PhoenixTdkIndex:
+        case Types::PhoenixTdkEntry:
+            if (subtype == Subtypes::TdkFirmwareEntry)
+                return UString("Firmware");
+            if (subtype == Subtypes::TdkUtilityEntry)
+                return UString("Utility");
+            if (subtype == Subtypes::TdkDataEntry)
+                return UString("Data");
+            if (subtype == Subtypes::TdkIndexEntry)
+                return UString("Index");
+            break;
+        case Types::DellPfsEntry:
+            if (subtype == Subtypes::PfsEntryBase)
+                return UString("Entry");
+            if (subtype == Subtypes::PfsEntryData)
+                return UString("Data");
+            if (subtype == Subtypes::PfsEntryDataSignature)
+                return UString("Data signature");
+            if (subtype == Subtypes::PfsEntryMetadata)
+                return UString("Metadata");
+            if (subtype == Subtypes::PfsEntryMetadataSignature)
+                return UString("Metadata signature");
+            break;
+        case Types::DellPkgFile:
+            if (subtype == Subtypes::PkgTarHeader)
+                return UString("TAR header");
+            if (subtype == Subtypes::PkgTarFile)
+                return UString("TAR file");
+            if (subtype == Subtypes::PkgCabFile)
+                return UString("CAB file");
             break;
         case Types::Region:  return regionTypeToUString(subtype);
         case Types::File:    return fileTypeToUString(subtype);

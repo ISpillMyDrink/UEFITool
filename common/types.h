@@ -242,6 +242,19 @@ enum ItemTypes {
     AmiSignOn,
     // A firmware component of the machine in Dell's list of them
     DellComponent,
+    // Vendor update containers: AMI BIOS Guard PFAT blocks and UCP modules, Phoenix TDK entries, Dell PFS and
+    // ThinOS PKG sections and their entries, and the files of an Insyde iFdPacker SFX
+    PfatBlock,
+    UcpModule,
+    PhoenixTdkIndex,
+    PhoenixTdkEntry,
+    DellPfsSection,
+    DellPfsVolume,
+    DellPfsEntry,
+    InsydeSfx,
+    InsydeSfxFile,
+    DellPkgSection,
+    DellPkgFile,
 };
 }
 
@@ -251,6 +264,8 @@ enum ImageSubtypes {
     UefiImage,
     AmdImage,
     MeUpdateImage,
+    // A flashable image assembled from a container, with no bytes of its own in the image
+    VirtualImage,
 };
 
 enum CapsuleSubtypes {
@@ -258,6 +273,54 @@ enum CapsuleSubtypes {
     AptioUnsignedCapsule,
     UefiCapsule,
     ToshibaCapsule,
+    InsydeIflashCapsule,
+    AmiPfatCapsule,
+    AmiUcpCapsule,
+    VendorUpdateCapsule,
+};
+
+// An AMI UCP module, by what its tag says it holds
+enum UcpModuleSubtypes {
+    UcpGenericModule = 20,
+    UcpInfoModule,
+    UcpNameListModule,
+    UcpBiosModule,
+    UcpMeModule,
+    UcpEcModule,
+    UcpInsydeModule,
+    UcpNestedUcpModule,
+};
+
+// A Phoenix TDK packer index and the kind of file its entries hold
+enum PhoenixTdkEntrySubtypes {
+    TdkFirmwareEntry = 20,
+    TdkUtilityEntry,
+    TdkDataEntry,
+    TdkIndexEntry,
+};
+
+// A Dell PFS entry and its parts
+enum DellPfsEntrySubtypes {
+    PfsEntryBase = 20,
+    PfsEntryData,
+    PfsEntryDataSignature,
+    PfsEntryMetadata,
+    PfsEntryMetadataSignature,
+};
+
+// A file of a Dell PKG TAR or CAB and the TAR header in front of it
+enum DellPkgFileSubtypes {
+    PkgTarHeader = 20,
+    PkgTarFile,
+    PkgCabFile,
+};
+
+// An AMI BIOS Guard PFAT block and its parts, which are of the same type so the tree stays simple
+enum PfatBlockSubtypes {
+    PfatUpdateBlock = 20,
+    PfatScript,
+    PfatData,
+    PfatSignature,
 };
 
 enum VolumeSubtypes {

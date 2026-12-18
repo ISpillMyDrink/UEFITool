@@ -24,6 +24,7 @@
 #include "formats/amd/amd_image.h"
 #include "formats/intel/intel_image.h"
 #include "formats/uefi/uefi_capsule.h"
+#include "formats/vendor/vendor_update.h"
 #include "formats/controllers/ene_firmware.h"
 #include "formats/dell/dell_hash_table.h"
 #include "formats/dell/dell_sist_block.h"
@@ -235,7 +236,11 @@ USTATUS FfsParser::performFirstPass(const UByteArray & buffer, UModelIndex & ind
     if (result == U_SUCCESS || index.isValid()) {
         return result;
     }
-    // Try parsing as some image
+    // Try parsing as a vendor update container, then as some image
+    result = parseVendorUpdate(context, buffer, 0, UModelIndex(), index);
+    if (result == U_SUCCESS || index.isValid()) {
+        return result;
+    }
     return parseImage(context, buffer, 0, UModelIndex(), index);
 }
 
