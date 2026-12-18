@@ -191,6 +191,8 @@ IF(UNIX AND (NOT APPLE) AND (NOT CYGWIN))
  INSTALL(FILES icons/uefitool_256x256.png DESTINATION share/icons/hicolor/256x256/apps RENAME uefitool.png)
  INSTALL(FILES icons/uefitool_512x512.png DESTINATION share/icons/hicolor/512x512/apps RENAME uefitool.png)
  INSTALL(FILES uefitool.desktop DESTINATION share/applications)
+ INSTALL(FILES ../appstream/appdata.xml DESTINATION share/metainfo
+         RENAME com.github.LongSoft.UEFITool.metainfo.xml)
 ENDIF()
 
 INSTALL(TARGETS UEFITool BUNDLE DESTINATION "/Applications" )

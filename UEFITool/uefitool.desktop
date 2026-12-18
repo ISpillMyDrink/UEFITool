@@ -6,5 +6,5 @@ Comment=UEFI firmware image viewer and editor
 Exec=uefitool %F
 Icon=uefitool
 Terminal=false
-Categories=Development;System;Utility;HardwareSettings;Electronics;Engineering;
+Categories=Utility;HardwareSettings;Electronics;Engineering;
 Keywords=BIOS;UEFI;
