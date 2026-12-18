@@ -16,6 +16,7 @@
 #include "intel_image.h"
 
 #include <algorithm>
+#include <cstring>
 #include <iterator>
 #include <vector>
 
@@ -42,6 +43,31 @@ static bool addEmptyState(ItemInfo & info, const UByteArray & region)
     return true;
 }
 
+// The LAN controller a GbE NVM device ID names, for the common Intel PHYs. Vendor ID 8086h is implicit
+static const char* gbeControllerName(const UINT16 deviceId)
+{
+    static const struct {
+        UINT16 id;
+        const char* name;
+    } controllers[] = {
+        { 0x10EA, "82577LM" }, { 0x10EB, "82577LC" }, { 0x10EF, "82578DM" }, { 0x10F0, "82578DC" },
+        { 0x1502, "82579LM" }, { 0x1503, "82579V" },  { 0x153A, "I217-LM" }, { 0x153B, "I217-V" },
+        { 0x1559, "I218-V" },  { 0x155A, "I218-LM" }, { 0x15A0, "I218-LM" }, { 0x15A1, "I218-V" },
+        { 0x15A2, "I218-LM" }, { 0x15A3, "I218-V" },  { 0x156F, "I219-LM" }, { 0x1570, "I219-V" },
+        { 0x15B7, "I219-LM" }, { 0x15B8, "I219-V" },  { 0x15B9, "I219-LM" }, { 0x15D6, "I219-V" },
+        { 0x15D7, "I219-LM" }, { 0x15D8, "I219-V" },  { 0x15E3, "I219-LM" },
+    };
+    for (size_t i = 0; i < sizeof(controllers) / sizeof(controllers[0]); i++)
+        if (controllers[i].id == deviceId)
+            return controllers[i].name;
+    return NULL;
+}
+
+static bool sameMac(const GBE_MAC_ADDRESS & first, const GBE_MAC_ADDRESS & second)
+{
+    return memcmp(&first, &second, sizeof(first)) == 0;
+}
+
 static USTATUS parseGbeRegion(ParserContext & context, const UByteArray & gbe, const UINT32 localOffset,
                               const UModelIndex & parent, UModelIndex & index)
 {
@@ -52,16 +78,89 @@ static USTATUS parseGbeRegion(ParserContext & context, const UByteArray & gbe, c
     // the same, so that its bytes and what is missing of it stay in the tree
     ItemInfo info;
     const ByteReader reader(gbe);
-    GBE_MAC_ADDRESS mac;
-    GBE_VERSION version;
+    GBE_MAC_ADDRESS mac = { };
+    GBE_VERSION version = { };
     if (reader.read(0, mac) && reader.read(GBE_VERSION_OFFSET, version)) {
         info.text("MAC",
                   usprintf("%02X:%02X:%02X:%02X:%02X:%02X", mac.vendor[0], mac.vendor[1], mac.vendor[2],
                            mac.device[0], mac.device[1], mac.device[2]));
         info.text("Version", usprintf("%u.%u", (UINT32)version.major, (UINT32)version.minor));
     }
+
+    // A GbE region has two equal NVM banks, each with a 128-byte checksummed area at its start
+    UINT16 bankSums[2] = { 0, 0 };
+    bool bankValidity[2] = { false, false };
+    GBE_MAC_ADDRESS bankMacs[2] = { };
+    UINT32 bankCount = 0;
+    bool validBank = false;
+    if ((UINT32)gbe.size() >= GBE_NVM_BANK_SIZE) {
+        const UINT32 bankSize = (UINT32)gbe.size() / 2;
+        bankCount = bankSize >= GBE_NVM_BANK_SIZE ? 2 : 1;
+        for (UINT32 bank = 0; bank < bankCount; bank++) {
+            const UINT32 bankOffset = bankCount == 2 ? bank * bankSize : 0;
+            const UByteArray bankData = gbe.mid(bankOffset, GBE_NVM_BANK_SIZE);
+            const ByteReader bankReader(bankData);
+            UINT16 deviceId = 0;
+            if (!bankReader.read(0, bankMacs[bank]) || !bankReader.read(GBE_NVM_DEVICE_ID_OFFSET, deviceId))
+                continue;
+
+            for (UINT32 word = 0; word < GBE_NVM_BANK_SIZE / 2; word++) {
+                UINT16 value = 0;
+                if (!bankReader.read((UINT64)word * 2, value))
+                    break;
+                bankSums[bank] = (UINT16)(bankSums[bank] + value);
+            }
+            UINT16 checksumWord = 0;
+            (void)bankReader.read(GBE_NVM_CHECKSUM_OFFSET, checksumWord);
+            bankValidity[bank] = bankSums[bank] == GBE_NVM_CHECKSUM;
+            validBank = validBank || bankValidity[bank];
+
+            const char* controller = gbeControllerName(deviceId);
+            if (bank == 0) {
+                UString device = usprintf("%04Xh", deviceId);
+                if (controller != NULL)
+                    device += UString(" (") + UString(controller) + UString(")");
+                info.text("Device ID", device);
+            }
+            UString bankText = usprintf("checksum word %04Xh, sum %04Xh, ", checksumWord, bankSums[bank]);
+            if (bankValidity[bank])
+                bankText += UString("valid");
+            else
+                bankText += usprintf("invalid, should be %04Xh", GBE_NVM_CHECKSUM);
+            const char* bankLabel = "Bank 0";
+            if (bank == 1)
+                bankLabel = "Bank 1";
+            info.text(bankLabel, bankText);
+            if (bank > 0 && !sameMac(bankMacs[bank], mac)) {
+                info.text("Bank 1 MAC",
+                          usprintf("%02X:%02X:%02X:%02X:%02X:%02X", bankMacs[bank].vendor[0],
+                                   bankMacs[bank].vendor[1], bankMacs[bank].vendor[2], bankMacs[bank].device[0],
+                                   bankMacs[bank].device[1], bankMacs[bank].device[2]));
+            }
+        }
+    }
+
     index = context.model->addItem(localOffset, Types::Region, Subtypes::GbeRegion, UString("GbE region"),
                                    UString(), info.lines(), UByteArray(), gbe, UByteArray(), Fixed, parent);
+
+    const UINT8 placeholder[6] = { 0x88, 0x88, 0x88, 0x88, 0x87, 0x88 };
+    if (gbe.size() >= (int)sizeof(mac) && memcmp(&mac, placeholder, sizeof(mac)) == 0) {
+        context.msgWarning(IntelImageMessages::GbEPlaceholderMac,
+                           UString("Intel placeholder MAC 88:88:88:88:87:88 found, the NIC will lose its address"),
+                           index);
+    }
+    if (bankCount > 0 && !validBank) {
+        context.msgWarning(IntelImageMessages::GbENoValidChecksum,
+                           UString("No NVM bank has a valid checksum, Linux will refuse the NIC"), index);
+    }
+    if (validBank) {
+        for (UINT32 bank = 0; bank < bankCount; bank++) {
+            if (!bankValidity[bank])
+                context.msgWarning(IntelImageMessages::GbENvmBankInvalid,
+                                   usprintf("NVM bank %u checksum is invalid, the other bank is in use", bank),
+                                   index);
+        }
+    }
     return U_SUCCESS;
 }
 

@@ -237,6 +237,9 @@ enum IntelImageMessage {
     VsccTableTooBig = MessageFormats::IntelImage + 15,
     FlashChipUnknown = MessageFormats::IntelImage + 16,
     RegionTypeUnknown = MessageFormats::IntelImage + 17,
+    GbEPlaceholderMac = MessageFormats::IntelImage + 18,
+    GbENoValidChecksum = MessageFormats::IntelImage + 19,
+    GbENvmBankInvalid = MessageFormats::IntelImage + 20,
 };
 }
 

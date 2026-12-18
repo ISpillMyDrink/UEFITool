@@ -65,7 +65,7 @@ whose limit is zero or below its base, or both FFFFh, is unused.
 | 0 | Descriptor | the [flash descriptor](intel_flash_descriptor.md) |
 | 1 | BIOS | raw data, searched for volumes and every other format |
 | 2 | ME | an ME region: a [partition table](intel_fpt.md) or an [IFWI layout](intel_ifwi.md) |
-| 3 | GbE | the MAC address at 0 and the version at 0Ah |
+| 3 | GbE | the MAC address at 0, the version at 0Ah, and the NVM banks, checksums and device ID |
 | 4 | PDR | raw data, unless it is empty |
 | 5 | DevExp1 | ME data partitions, when it starts with a partition table, also behind a ROM bypass vector |
 | 6 to 15 | BIOS2, Microcode, EC, DevExp2, IE, 10GbE1, 10GbE2, Reserved1, Reserved2, PTT | raw data |
@@ -112,6 +112,9 @@ when there is one, and about no item when the region map can't be used.
 | IFD-015 | error | VSCC table at ..., ... bytes, runs past the descriptor |
 | IFD-016 | warning | SPI flash with unknown JEDEC ID ... found in VSCC table |
 | IFD-017 | warning | Region of unknown type found |
+| IFD-018 | warning | Intel placeholder MAC 88:88:88:88:87:88 found, the NIC will lose its address |
+| IFD-019 | warning | No NVM bank has a valid checksum, Linux will refuse the NIC |
+| IFD-020 | warning | NVM bank ... checksum is invalid, the other bank is in use |
 
 An empty ME region gives ME-001, which [messages.md](../../messages.md) lists with the other messages of ME
 regions.

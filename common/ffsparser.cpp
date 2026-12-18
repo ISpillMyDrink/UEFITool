@@ -21,6 +21,8 @@
 #include <iostream>
 #include <iterator>
 
+#include "formats/amd/amd_image.h"
+#include "formats/intel/intel_image.h"
 #include "formats/uefi/uefi_capsule.h"
 #include "formats/controllers/ene_firmware.h"
 #include "formats/dell/dell_hash_table.h"
@@ -66,6 +68,16 @@ std::vector<std::pair<UString, UByteArray>> FfsParser::getPublicKeys() const
 // Firmware image parsing functions
 USTATUS FfsParser::parse(const UByteArray & buffer)
 {
+    return parseInternal(buffer, ForcedParseAuto);
+}
+
+USTATUS FfsParser::parseAs(const UByteArray & buffer, const UINT8 forcedType)
+{
+    return parseInternal(buffer, forcedType);
+}
+
+USTATUS FfsParser::parseInternal(const UByteArray & buffer, const UINT8 forcedType)
+{
     UModelIndex root;
 
     // Reset global parser state
@@ -79,7 +91,11 @@ USTATUS FfsParser::parse(const UByteArray & buffer)
     progressDone = 0;
 
     // Parse input buffer
-    USTATUS result = performFirstPass(buffer, root);
+    USTATUS result = U_INVALID_PARAMETER;
+    if (forcedType == ForcedParseAuto)
+        result = performFirstPass(buffer, root);
+    else
+        result = performForcedFirstPass(buffer, forcedType, root);
     if (result == U_SUCCESS) {
         // These checks need no addresses, and leave the ranges checked below their own marking
         verifyDellHashTables(context, root);
@@ -221,6 +237,27 @@ USTATUS FfsParser::performFirstPass(const UByteArray & buffer, UModelIndex & ind
     }
     // Try parsing as some image
     return parseImage(context, buffer, 0, UModelIndex(), index);
+}
+
+// Parsing the whole buffer as one structure the user chose, for a file that automatic detection reads as
+// something else. The parser's own checks still decide whether the bytes are that structure
+USTATUS FfsParser::performForcedFirstPass(const UByteArray & buffer, const UINT8 forcedType, UModelIndex & index)
+{
+    switch (forcedType) {
+        case ForcedParseIntelImage: return parseIntelImage(context, buffer, 0, UModelIndex(), index);
+        case ForcedParseAmdImage:   return parseAMDImage(context, buffer, 0, UModelIndex(), index);
+        case ForcedParseUefiImage:  return parseGenericImage(context, buffer, 0, UModelIndex(), index);
+        case ForcedParseGbeRegion:
+            return parseIntelRegion(context, Subtypes::GbeRegion, buffer, 0, UModelIndex(), index);
+        case ForcedParseMeRegion: return parseMeRegion(context, buffer, 0, UModelIndex(), index);
+        case ForcedParseBiosRegion:
+            return parseIntelRegion(context, Subtypes::BiosRegion, buffer, 0, UModelIndex(), index);
+        case ForcedParseEcRegion:
+            return parseIntelRegion(context, Subtypes::EcRegion, buffer, 0, UModelIndex(), index);
+        case ForcedParseMicrocodeRegion:
+            return parseIntelRegion(context, Subtypes::MicrocodeRegion, buffer, 0, UModelIndex(), index);
+        default: return U_INVALID_PARAMETER;
+    }
 }
 
 void FfsParser::outputInfo(void)

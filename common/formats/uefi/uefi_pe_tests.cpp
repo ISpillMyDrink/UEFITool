@@ -13,6 +13,7 @@
  */
 
 #include <cstddef>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -190,6 +191,103 @@ TEST_CASE("A PE32 image with a broken PE or optional header shows what was read 
         CHECK(model.records(section, RecordKinds::ImageRelocations).empty());
         CHECK(ParserInvariants(&model).verify(image).empty());
     }
+}
+
+static std::string peUtf16String(const std::string & text)
+{
+    std::string out;
+    for (size_t i = 0; i < text.size(); i++) {
+        out += text[i];
+        out += '\0';
+    }
+    out += std::string(2, '\0');
+    return out;
+}
+
+static std::string peVersionBlock(const std::string & key, const UINT16 type, const UINT16 valueLength,
+                                  const std::string & value, const std::string & children)
+{
+    std::string block(6, '\0');
+    block += peUtf16String(key);
+    while (block.size() % 4)
+        block += '\0';
+    block += value;
+    while (block.size() % 4)
+        block += '\0';
+    block += children;
+    while (block.size() % 4)
+        block += '\0';
+    put(block, 0, block.size(), 2);
+    put(block, 2, valueLength, 2);
+    put(block, 4, type, 2);
+    return block;
+}
+
+static std::string peImageWithVersionResource()
+{
+    std::string image(0x800, '\0');
+    image[0] = 'M';
+    image[1] = 'Z';
+    put(image, 0x3C, 0x80, 4);
+    put(image, 0x80, 0x00004550, 4);
+    EFI_IMAGE_FILE_HEADER fileHeader = { };
+    fileHeader.Machine = 0x014C;
+    fileHeader.NumberOfSections = 1;
+    fileHeader.SizeOfOptionalHeader = sizeof(EFI_IMAGE_OPTIONAL_HEADER32);
+    memcpy(&image[0x84], &fileHeader, sizeof(fileHeader));
+    EFI_IMAGE_OPTIONAL_HEADER32 optional = { };
+    optional.Magic = EFI_IMAGE_PE_OPTIONAL_HDR32_MAGIC;
+    optional.NumberOfRvaAndSizes = EFI_IMAGE_NUMBER_OF_DIRECTORY_ENTRIES;
+    optional.DataDirectory[EFI_IMAGE_DIRECTORY_ENTRY_RESOURCE].VirtualAddress = 0x1000;
+    optional.DataDirectory[EFI_IMAGE_DIRECTORY_ENTRY_RESOURCE].Size = 0x200;
+    memcpy(&image[0x98], &optional, sizeof(optional));
+    EFI_IMAGE_SECTION_HEADER section = { };
+    memcpy(section.Name, ".rsrc", 5);
+    section.VirtualAddress = 0x1000;
+    section.SizeOfRawData = 0x400;
+    section.PointerToRawData = 0x200;
+    memcpy(&image[0x98 + sizeof(optional)], &section, sizeof(section));
+
+    put(image, 0x20E, 1, 2);
+    put(image, 0x210, 16, 4);
+    put(image, 0x214, 0x80000020, 4);
+    put(image, 0x22E, 1, 2);
+    put(image, 0x230, 1, 4);
+    put(image, 0x234, 0x80000040, 4);
+    put(image, 0x24E, 1, 2);
+    put(image, 0x250, 0x409, 4);
+    put(image, 0x254, 0x60, 4);
+
+    const std::string stringBlock = peVersionBlock("ProductName", 1, 8, peUtf16String("Board X"), std::string());
+    const std::string stringTable = peVersionBlock("040904B0", 1, 0, std::string(), stringBlock);
+    const std::string stringFileInfo = peVersionBlock("StringFileInfo", 1, 0, std::string(), stringTable);
+    std::string fixed(52, '\0');
+    put(fixed, 0, 0xFEEF04BD, 4);
+    put(fixed, 4, 0x00010000, 4);
+    put(fixed, 8, 0x00010002, 4);
+    put(fixed, 12, 0x00030004, 4);
+    put(fixed, 16, 0x00050006, 4);
+    put(fixed, 20, 0x00070008, 4);
+    const std::string version = peVersionBlock("VS_VERSION_INFO", 0, 52, fixed, stringFileInfo);
+    put(image, 0x260, 0x1100, 4);
+    put(image, 0x264, version.size(), 4);
+    image.replace(0x300, version.size(), version);
+    return image;
+}
+
+TEST_CASE("A PE32 image reports its resource version strings")
+{
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_PE32, peImageWithVersionResource())))));
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex pe = firstItem(model, Types::Section);
+    REQUIRE(pe.isValid());
+    const std::string info = str(model.info(pe));
+    CHECK(info.find("File version: 1.2.3.4") != std::string::npos);
+    CHECK(info.find("Product version: 5.6.7.8") != std::string::npos);
+    CHECK(info.find("Product name: Board X") != std::string::npos);
 }
 
 TEST_SUITE_END();

@@ -28,6 +28,21 @@ namespace {
 
 TEST_SUITE_BEGIN("intel_image");
 
+static std::string gbeBank(const UINT8 macLast)
+{
+    std::string bank(0x800, '\0');
+    const UINT8 mac[6] = { 0x00, 0x11, 0x22, 0x33, 0x44, macLast };
+    bank.replace(0, sizeof(mac), std::string(mac, mac + sizeof(mac)));
+    bank[0x0A] = 0x21;
+    bank[0x0B] = 0x01;
+    put(bank, 0x1A, 0x15B8, 2);
+    UINT16 sum = 0;
+    for (size_t i = 0; i < 0x7E; i += 2)
+        sum = (UINT16)(sum + ((UINT8)bank[i] | ((UINT8)bank[i + 1] << 8)));
+    put(bank, 0x7E, (UINT16)(0xBABA - sum), 2);
+    return bank;
+}
+
 // The name, offset and size of each item in an Intel image, with what its info says is missing at the end
 static std::vector<std::string> imageItems(const std::string & bytes, FfsParser & parser, TreeModel & model)
 {
@@ -139,6 +154,34 @@ TEST_CASE("A GbE region cut short before its MAC address and version is an item 
     REQUIRE(items.size() == 4);
     CHECK(items[2] == "BIOS region 2000h 1000h");
     CHECK(items[3] == "GbE region 3000h 5h, missing FFBh (4091)");
+}
+
+TEST_CASE("A GbE region reports its NVM banks and controller")
+{
+    std::vector<std::vector<UINT16>> regions;
+    regions.push_back(region(Subtypes::MeRegion, 1, 1));
+    regions.push_back(region(Subtypes::BiosRegion, 2, 2));
+    regions.push_back(region(Subtypes::GbeRegion, 3, 3));
+    std::string invalidBank = gbeBank(0x66);
+    put(invalidBank, 0x7E, 0, 2);
+    const std::string bytes = intelDescriptor(regions)
+        + std::string(0x1000, '\x5A')
+        + ffsVolume(std::vector<std::string>(), 0x1000)
+        + gbeBank(0x55)
+        + invalidBank;
+
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(toBytes(bytes)) == U_SUCCESS);
+    const UModelIndex gbe = firstOfSubtype(model, Types::Region, Subtypes::GbeRegion);
+    REQUIRE(gbe.isValid());
+    const std::string info = str(model.info(gbe));
+    CHECK(info.find("Device ID: 15B8h (I219-V)") != std::string::npos);
+    CHECK(info.find("Bank 0: checksum word") != std::string::npos);
+    CHECK(info.find("Bank 1: checksum word") != std::string::npos);
+    CHECK(info.find("invalid, should be BABAh") != std::string::npos);
+    CHECK(hasMessage(parser, "NVM bank 1 checksum is invalid"));
+    CHECK(ParserInvariants(&model).verify(toBytes(bytes)).empty());
 }
 
 TEST_CASE("The messages about regions behind the end of an Intel image are about the image item")

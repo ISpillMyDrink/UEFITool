@@ -14,6 +14,7 @@
 
 #include "uefi_pe.h"
 
+#include <algorithm>
 #include <vector>
 
 #include "../../bytereader.h"
@@ -130,6 +131,7 @@ struct OptionalHeader {
     UINT64 imageBase;
     EFI_IMAGE_DATA_DIRECTORY relocations;
     EFI_IMAGE_DATA_DIRECTORY debug;
+    EFI_IMAGE_DATA_DIRECTORY resource;
 };
 
 template <typename T> static void takeOptionalHeader(const T & header, OptionalHeader & fields)
@@ -142,6 +144,8 @@ template <typename T> static void takeOptionalHeader(const T & header, OptionalH
         fields.relocations = header.DataDirectory[EFI_IMAGE_DIRECTORY_ENTRY_BASERELOC];
     if (header.NumberOfRvaAndSizes > EFI_IMAGE_DIRECTORY_ENTRY_DEBUG)
         fields.debug = header.DataDirectory[EFI_IMAGE_DIRECTORY_ENTRY_DEBUG];
+    if (header.NumberOfRvaAndSizes > EFI_IMAGE_DIRECTORY_ENTRY_RESOURCE)
+        fields.resource = header.DataDirectory[EFI_IMAGE_DIRECTORY_ENTRY_RESOURCE];
 }
 
 // The header of a PE32+ image is longer than that of a PE32 one, and the signature says which one must fit. With
@@ -188,6 +192,250 @@ static void parseImageData(ParserContext & context, const UModelIndex & index, c
     // Some images keep AMD microcode
     searchForAmdMicrocode(context, index);
     splitExecutableAtBiosInfo(context, index);
+}
+
+// The version resource of a PE image: its fixed file/product versions and the StringFileInfo values
+struct PeVersionInfo {
+    UString fileVersion;
+    UString productVersion;
+    std::vector<std::pair<UString, UString>> strings;
+};
+
+const UINT32 PE_VERSION_BLOCK_HEADER_SIZE = 6;
+const UINT32 PE_VERSION_VALUE_LENGTH_OFFSET = 2;
+const UINT32 PE_VERSION_TYPE_OFFSET = 4;
+const UINT32 PE_VERSION_KEY_OFFSET = 6;
+const UINT32 PE_VERSION_FIXED_SIZE = 52;
+const UINT16 PE_VERSION_TEXT_TYPE = 1;
+const UINT32 PE_VERSION_FIXED_SIGNATURE = 0xFEEF04BD;
+const UINT32 PE_VERSION_FILE_MS_OFFSET = 8;
+const UINT32 PE_VERSION_FILE_LS_OFFSET = 12;
+const UINT32 PE_VERSION_PRODUCT_MS_OFFSET = 16;
+const UINT32 PE_VERSION_PRODUCT_LS_OFFSET = 20;
+const UINT32 PE_VERSION_PART_MASK = 0xFFFF;
+const UINT32 PE_RESOURCE_DIRECTORY_SIZE = 16;
+const UINT32 PE_RESOURCE_ENTRY_SIZE = 8;
+const UINT32 PE_RESOURCE_DATA_ENTRY_SIZE = 16;
+const UINT32 PE_RESOURCE_NAMED_OFFSET = 12;
+const UINT32 PE_RESOURCE_IDS_OFFSET = 14;
+const UINT32 PE_RESOURCE_MAX_DEPTH = 3;
+const UINT32 PE_RESOURCE_MAX_ENTRIES = 0x1000;
+const UINT32 PE_RESOURCE_DIRECTORY_BIT = 0x80000000;
+const UINT32 PE_RESOURCE_OFFSET_MASK = 0x7FFFFFFF;
+
+UINT16 peRead16(const UByteArray & data, const UINT32 offset)
+{
+    UINT16 value = 0;
+    (void)ByteReader(data).read(offset, value);
+    return value;
+}
+
+UINT32 peRead32(const UByteArray & data, const UINT32 offset)
+{
+    UINT32 value = 0;
+    (void)ByteReader(data).read(offset, value);
+    return value;
+}
+
+UString peUtf16(const UByteArray & data, const UINT32 offset, const UINT32 maxBytes)
+{
+    UINT32 length = 0;
+    while (length + 1 < maxBytes && (data[(int)(offset + length)] != 0 || data[(int)(offset + length + 1)] != 0))
+        length += 2;
+    return uFromUcs2(data.constData() + offset, length);
+}
+
+struct PeVersionBlock {
+    UINT32 start;
+    UINT32 length;
+    UINT16 valueLength;
+    UINT16 type;
+    UString key;
+    UINT32 valueOffset;
+    UINT32 childrenStart;
+    UINT32 end;
+};
+
+bool peReadVersionBlock(const UByteArray & data, const UINT32 offset, const UINT32 limit, PeVersionBlock & block)
+{
+    if ((UINT64)offset + PE_VERSION_BLOCK_HEADER_SIZE > (UINT64)limit)
+        return false;
+    block.start = offset;
+    block.length = peRead16(data, offset);
+    block.valueLength = peRead16(data, offset + PE_VERSION_VALUE_LENGTH_OFFSET);
+    block.type = peRead16(data, offset + PE_VERSION_TYPE_OFFSET);
+    if (block.length < PE_VERSION_BLOCK_HEADER_SIZE || (UINT64)offset + block.length > (UINT64)limit)
+        return false;
+    block.key = peUtf16(data, offset + PE_VERSION_KEY_OFFSET, block.length - PE_VERSION_KEY_OFFSET);
+    block.valueOffset = ALIGN4((UINT32)(offset + PE_VERSION_KEY_OFFSET + (block.key.length() + 1) * 2));
+    const UINT32 valueBytes =
+        block.type == PE_VERSION_TEXT_TYPE ? (UINT32)block.valueLength * 2 : block.valueLength;
+    if ((UINT64)block.valueOffset + valueBytes > (UINT64)offset + block.length)
+        return false;
+    block.childrenStart = ALIGN4(block.valueOffset + valueBytes);
+    block.end = offset + block.length;
+    return true;
+}
+
+void peCollectVersionChildren(const UByteArray & data, const UINT32 start, const UINT32 end, const int depth,
+                              PeVersionInfo & info)
+{
+    UINT32 offset = start;
+    while (offset + PE_VERSION_BLOCK_HEADER_SIZE <= end) {
+        PeVersionBlock block;
+        if (!peReadVersionBlock(data, offset, end, block))
+            break;
+        if (depth == 0 && block.key == UString("StringFileInfo"))
+            peCollectVersionChildren(data, block.childrenStart, block.end, 1, info);
+        else if (depth == 1)
+            peCollectVersionChildren(data, block.childrenStart, block.end, 2, info);
+        else if (depth == 2 && block.type == PE_VERSION_TEXT_TYPE) {
+            const UString value = peUtf16(data, block.valueOffset, (UINT32)block.valueLength * 2);
+            if (!block.key.isEmpty() && !value.isEmpty())
+                info.strings.push_back(std::make_pair(block.key, value));
+        }
+        offset = ALIGN4(block.start + block.length);
+    }
+}
+
+bool peRvaToOffset(const std::vector<EFI_IMAGE_SECTION_HEADER> & sections, const UINT32 rva, UINT32 & offset)
+{
+    for (size_t i = 0; i < sections.size(); i++) {
+        const EFI_IMAGE_SECTION_HEADER & section = sections[i];
+        const UINT32 size = std::max((UINT32)section.Misc.VirtualSize, (UINT32)section.SizeOfRawData);
+        if (rva >= section.VirtualAddress && rva - section.VirtualAddress < size) {
+            const UINT64 fileOffset = (UINT64)section.PointerToRawData + (rva - section.VirtualAddress);
+            if (fileOffset > UINT32_MAX)
+                return false;
+            offset = (UINT32)fileOffset;
+            return true;
+        }
+    }
+    return false;
+}
+
+void peWalkResource(const UByteArray & data, const UINT32 resourceBase, const UINT32 directoryOffset,
+                    const int depth, const std::vector<EFI_IMAGE_SECTION_HEADER> & sections,
+                    std::vector<bool> & seen, PeVersionInfo & info)
+{
+    const UINT64 absolute64 = (UINT64)resourceBase + directoryOffset;
+    if (depth > (int)PE_RESOURCE_MAX_DEPTH || absolute64 + PE_RESOURCE_DIRECTORY_SIZE > (UINT64)data.size())
+        return;
+    const UINT32 absolute = (UINT32)absolute64;
+    if (seen.size() <= absolute)
+        seen.resize(absolute + 1, false);
+    if (seen[absolute])
+        return;
+    seen[absolute] = true;
+    const UINT16 named = peRead16(data, absolute + PE_RESOURCE_NAMED_OFFSET);
+    const UINT16 ids = peRead16(data, absolute + PE_RESOURCE_IDS_OFFSET);
+    const UINT32 count = std::min((UINT32)named + ids, PE_RESOURCE_MAX_ENTRIES);
+    for (UINT32 i = 0; i < count; i++) {
+        const UINT64 entry64 = (UINT64)absolute + PE_RESOURCE_DIRECTORY_SIZE + (UINT64)i * PE_RESOURCE_ENTRY_SIZE;
+        if (entry64 + PE_RESOURCE_ENTRY_SIZE > (UINT64)data.size())
+            break;
+        const UINT32 entry = (UINT32)entry64;
+        const UINT32 target = peRead32(data, entry + sizeof(UINT32));
+        if (target & PE_RESOURCE_DIRECTORY_BIT)
+            peWalkResource(data, resourceBase, target & PE_RESOURCE_OFFSET_MASK, depth + 1, sections, seen, info);
+        else {
+            const UINT64 dataEntry64 = (UINT64)resourceBase + (target & PE_RESOURCE_OFFSET_MASK);
+            if (dataEntry64 + PE_RESOURCE_DATA_ENTRY_SIZE > (UINT64)data.size())
+                continue;
+            const UINT32 dataEntry = (UINT32)dataEntry64;
+            UINT32 offset = 0;
+            const UINT32 dataRva = peRead32(data, dataEntry);
+            const UINT32 dataSize = peRead32(data, dataEntry + sizeof(UINT32));
+            if (dataSize < PE_VERSION_BLOCK_HEADER_SIZE
+                || !peRvaToOffset(sections, dataRva, offset)
+                || (UINT64)offset + dataSize > (UINT64)data.size())
+                continue;
+            PeVersionBlock root;
+            if (!peReadVersionBlock(data, offset, offset + dataSize, root)
+                || root.key != UString("VS_VERSION_INFO"))
+                continue;
+            const bool fixedVersion = root.valueLength >= PE_VERSION_FIXED_SIZE
+                && root.type == 0
+                && peRead32(data, root.valueOffset) == PE_VERSION_FIXED_SIGNATURE;
+            if (fixedVersion) {
+                const UINT32 fileMs = peRead32(data, root.valueOffset + PE_VERSION_FILE_MS_OFFSET);
+                const UINT32 fileLs = peRead32(data, root.valueOffset + PE_VERSION_FILE_LS_OFFSET);
+                const UINT32 productMs = peRead32(data, root.valueOffset + PE_VERSION_PRODUCT_MS_OFFSET);
+                const UINT32 productLs = peRead32(data, root.valueOffset + PE_VERSION_PRODUCT_LS_OFFSET);
+                info.fileVersion = usprintf("%u.%u.%u.%u", fileMs >> 16, fileMs & PE_VERSION_PART_MASK,
+                                            fileLs >> 16, fileLs & PE_VERSION_PART_MASK);
+                info.productVersion = usprintf("%u.%u.%u.%u", productMs >> 16, productMs & PE_VERSION_PART_MASK,
+                                               productLs >> 16, productLs & PE_VERSION_PART_MASK);
+            }
+            peCollectVersionChildren(data, root.childrenStart, root.end, 0, info);
+        }
+    }
+}
+
+bool peReadVersionInfo(const UByteArray & data, PeVersionInfo & info)
+{
+    const ByteReader reader(data);
+    EFI_IMAGE_DOS_HEADER dosHeader;
+    EFI_IMAGE_PE_HEADER peHeader;
+    EFI_IMAGE_FILE_HEADER fileHeader;
+    if (!reader.read(0, dosHeader)
+        || dosHeader.e_magic != EFI_IMAGE_DOS_SIGNATURE
+        || !reader.read(dosHeader.e_lfanew, peHeader)
+        || peHeader.Signature != EFI_IMAGE_PE_SIGNATURE)
+        return false;
+    const UINT64 fileHeaderOffset = (UINT64)dosHeader.e_lfanew + sizeof(EFI_IMAGE_PE_HEADER);
+    if (!reader.read(fileHeaderOffset, fileHeader))
+        return false;
+    const UINT64 optionalOffset = fileHeaderOffset + sizeof(EFI_IMAGE_FILE_HEADER);
+    OptionalHeader optional = { };
+    if (!readOptionalHeader(reader, optionalOffset, optional))
+        return false;
+    const bool pe32 = optional.magic == EFI_IMAGE_PE_OPTIONAL_HDR32_MAGIC;
+    const bool pe64 = optional.magic == EFI_IMAGE_PE_OPTIONAL_HDR64_MAGIC;
+    if (!pe32 && !pe64)
+        return false;
+    const EFI_IMAGE_DATA_DIRECTORY & resource = optional.resource;
+    if (resource.VirtualAddress == 0 || resource.Size < PE_RESOURCE_DIRECTORY_SIZE)
+        return false;
+
+    const UINT64 sectionTable = optionalOffset + fileHeader.SizeOfOptionalHeader;
+    std::vector<EFI_IMAGE_SECTION_HEADER> sections;
+    for (UINT16 i = 0; i < fileHeader.NumberOfSections; i++) {
+        EFI_IMAGE_SECTION_HEADER section;
+        if (!reader.read(sectionTable + (UINT64)i * sizeof(EFI_IMAGE_SECTION_HEADER), section))
+            return false;
+        sections.push_back(section);
+    }
+    UINT32 resourceBase = 0;
+    if (!peRvaToOffset(sections, resource.VirtualAddress, resourceBase)
+        || (UINT64)resourceBase + PE_RESOURCE_DIRECTORY_SIZE > (UINT64)data.size())
+        return false;
+    std::vector<bool> seen;
+    peWalkResource(data, resourceBase, 0, 0, sections, seen, info);
+    return !info.strings.empty() || !info.fileVersion.isEmpty() || !info.productVersion.isEmpty();
+}
+
+void addPeVersionInfo(const UByteArray & body, ItemInfo & info)
+{
+    PeVersionInfo versionInfo;
+    if (!peReadVersionInfo(body, versionInfo))
+        return;
+    if (!versionInfo.fileVersion.isEmpty())
+        info.text("File version", versionInfo.fileVersion);
+    if (!versionInfo.productVersion.isEmpty())
+        info.text("Product version", versionInfo.productVersion);
+    const char* const names[] = { "CompanyName",    "FileDescription",  "InternalName",
+                                  "LegalCopyright", "OriginalFilename", "ProductName" };
+    const char* const labels[] = { "Company",   "Description",       "Internal name",
+                                   "Copyright", "Original filename", "Product name" };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        for (size_t j = 0; j < versionInfo.strings.size(); j++) {
+            if (versionInfo.strings[j].first == UString(names[i])) {
+                info.text(labels[i], versionInfo.strings[j].second);
+                break;
+            }
+        }
+    }
 }
 
 USTATUS parsePeImageSectionBody(ParserContext & context, const UModelIndex & index, const bool probe)
@@ -278,6 +526,7 @@ USTATUS parsePeImageSectionBody(ParserContext & context, const UModelIndex & ind
         context.msgError(PeMessages::OptionalHeaderSignatureInvalid,
                          UString("PE32 image with invalid optional PE header signature"), index);
     }
+    addPeVersionInfo(body, info);
     model->addInfo(index, info.below());
     addBuildPath(context, index,
                  buildPathOfPe(reader, optionalHeaderOffset + imageFileHeader.SizeOfOptionalHeader,

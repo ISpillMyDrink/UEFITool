@@ -33,9 +33,10 @@ typedef struct GBE_MAC_ADDRESS_ {
 #define GBE_VERSION_OFFSET 10
 
 // Each NVM bank starts with a 128-byte area whose 64 little-endian words sum to GBE_NVM_CHECKSUM
-#define GBE_NVM_BANK_SIZE       0x80
-#define GBE_NVM_CHECKSUM        0xBABA
-#define GBE_NVM_CHECKSUM_OFFSET 0x7E
+#define GBE_NVM_BANK_SIZE        0x80
+#define GBE_NVM_CHECKSUM         0xBABA
+#define GBE_NVM_DEVICE_ID_OFFSET 0x1A
+#define GBE_NVM_CHECKSUM_OFFSET  0x7E
 #define GBE_NVM_USE_WORD_OFFSET 0x26 // Word 13h of the bank
 #define GBE_NVM_USE_WORD_MASK   0xC000
 #define GBE_NVM_USE_WORD_VALUE  0x8000

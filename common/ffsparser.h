@@ -43,6 +43,21 @@ public:
     // Parse firmware image
     USTATUS parse(const UByteArray & buffer);
 
+    // Parse the buffer as one chosen structure, for a file whose real type the automatic detection misses. The
+    // values are stable, as the GUI maps its menu entries to them
+    enum ForcedParseType {
+        ForcedParseAuto = 0,
+        ForcedParseIntelImage,
+        ForcedParseAmdImage,
+        ForcedParseUefiImage,
+        ForcedParseGbeRegion,
+        ForcedParseMeRegion,
+        ForcedParseBiosRegion,
+        ForcedParseEcRegion,
+        ForcedParseMicrocodeRegion,
+    };
+    USTATUS parseAs(const UByteArray & buffer, const UINT8 forcedType);
+
     // In brute-force mode, parse() also searches the data no parser explained for more structures
     void setBruteForce(const bool enabled) { context.bruteForce = enabled; }
     bool getBruteForce() const { return context.bruteForce; }
@@ -102,8 +117,10 @@ private:
     static void firstPassProgressHook(void* parser, const UModelIndex & index);
     static bool bruteForceProgressHook(void* parser, const UINT64 done, const UINT64 total);
 
+    USTATUS parseInternal(const UByteArray & buffer, const UINT8 forcedType);
     // First pass
     USTATUS performFirstPass(const UByteArray & imageFile, UModelIndex & index);
+    USTATUS performForcedFirstPass(const UByteArray & buffer, const UINT8 forcedType, UModelIndex & index);
 
     void verifyParserInvariants(const UByteArray & buffer);
 };
