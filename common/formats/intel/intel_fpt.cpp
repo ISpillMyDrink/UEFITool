@@ -30,6 +30,163 @@
 #include "intel_me_code.h"
 #include "intel_me_manifest.h"
 
+// MFS is a chunked flash file system: 8 KB pages with a 12h-byte header, system pages holding the volume chunk
+// index and data pages holding the chunks themselves. The file IDs in the volume say which low-level files
+// exist, which is how ME Analyzer derives the file system state.
+#define ME_MFS_PAGE_SIZE           0x2000
+#define ME_MFS_CHUNK_SIZE          0x40
+#define ME_MFS_PAGE_SIGNATURE      0xAA557887
+#define ME_MFS_PAGE_FIRST_OFFSET   0x0E
+#define ME_MFS_SYSTEM_IDS_OFFSET   0x12
+#define ME_MFS_SYSTEM_CHUNKS       120
+#define ME_MFS_SYSTEM_PAYLOAD      0x104
+#define ME_MFS_SYSTEM_INDEX_SIZE   0x42
+#define ME_MFS_DATA_FLAGS_OFFSET   0x12
+#define ME_MFS_DATA_CHUNKS         122
+#define ME_MFS_DATA_PAYLOAD        0x8C
+#define ME_MFS_DATA_INDEX_SIZE     0x42
+#define ME_MFS_ID_END_1            0x7FFF
+#define ME_MFS_ID_END_2            0xFFFF
+#define ME_MFS_CRC_INIT            0x3FFF
+#define ME_MFS_CRC_POLY            0x1021
+#define ME_MFS_CRC_MASK            0x3FFF
+#define ME_MFS_CRC_TABLE_MASK      0xFFFF
+#define ME_MFS_MIN_CHUNKS          8
+#define ME_MFS_VOLUME_SIGNATURE    0x724F6201
+#define ME_MFS_VOLUME_COUNT_OFFSET 0x0C
+#define ME_MFS_VOLUME_IDS_OFFSET   0x0E
+#define ME_MFS_CHAIN_END_1         0xFFFE
+#define ME_MFS_CHAIN_END_2         0xFFFF
+#define ME_MFS_FILE_ID_COUNT       10
+#define ME_MFS_INITIALIZED_MAX_ID  5
+#define ME_MFS_INITIALIZED_ID      8
+#define ME_MFS_CONFIGURED_ID_1     7
+#define ME_MFS_CONFIGURED_ID_2     9
+#define ME_MFS_VERSION_TAG_SIZE    2
+
+static std::vector<UINT16> makeMfsCrcTable()
+{
+    std::vector<UINT16> table(256, 0);
+    for (UINT32 i = 0; i < 256; i++) {
+        UINT32 value = i << 8;
+        for (UINT32 bit = 0; bit < 8; bit++) {
+            const bool high = (value & 0x8000) != 0;
+            value <<= 1;
+            if (high)
+                value ^= ME_MFS_CRC_POLY;
+            value &= ME_MFS_CRC_TABLE_MASK;
+        }
+        table[i] = (UINT16)value;
+    }
+    return table;
+}
+
+static UINT16 mfsCrcIndex(const UINT16 value, UINT16 crc)
+{
+    static const std::vector<UINT16> table = makeMfsCrcTable();
+    const UINT8 bytes[ME_MFS_VERSION_TAG_SIZE] = { (UINT8)(value & 0xFF), (UINT8)(value >> 8) };
+    for (UINT32 i = 0; i < ME_MFS_VERSION_TAG_SIZE; i++)
+        crc = (UINT16)((table[bytes[i] ^ (crc >> 8)] ^ (crc << 8)) & ME_MFS_CRC_MASK);
+    return crc;
+}
+
+static UINT16 mfsRead16(const UByteArray & data, const UINT32 offset)
+{
+    return (UINT16)((UINT8)data.at(offset) | ((UINT16)(UINT8)data.at(offset + 1) << 8));
+}
+
+static UINT32 mfsRead32(const UByteArray & data, const UINT32 offset)
+{
+    UINT32 value = 0;
+    for (UINT32 i = 0; i < sizeof(UINT32); i++)
+        value |= (UINT32)(UINT8)data.at(offset + i) << (i * 8);
+    return value;
+}
+
+UString meMfsFileSystemState(const UByteArray & mfs)
+{
+    if (mfs.size() < (int)ME_MFS_PAGE_SIZE || mfs.size() % ME_MFS_PAGE_SIZE != 0)
+        return UString();
+
+    std::map<UINT32, UByteArray> chunks;
+    UINT32 totalChunks = 0;
+    UINT32 maxSystemChunk = 0;
+    bool dataPageFound = false;
+    const UINT32 pageCount = (UINT32)mfs.size() / ME_MFS_PAGE_SIZE;
+    for (UINT32 page = 0; page < pageCount; page++) {
+        const UINT32 start = page * ME_MFS_PAGE_SIZE;
+        if (mfsRead32(mfs, start) != ME_MFS_PAGE_SIGNATURE)
+            continue; // An erased or scratch page
+        const UINT32 first = mfsRead16(mfs, start + ME_MFS_PAGE_FIRST_OFFSET);
+        if (first == 0) {
+            // System page: 120 chunk IDs and their 40h-byte payloads
+            UINT16 previous = 0;
+            for (UINT32 i = 0; i < ME_MFS_SYSTEM_CHUNKS; i++) {
+                const UINT16 id = mfsRead16(mfs, start + ME_MFS_SYSTEM_IDS_OFFSET + i * 2);
+                if (id == ME_MFS_ID_END_1 || id == ME_MFS_ID_END_2)
+                    break;
+                const UINT16 chunk = (UINT16)(mfsCrcIndex(previous, ME_MFS_CRC_INIT) ^ id);
+                previous = chunk;
+                const UINT32 payload = start + ME_MFS_SYSTEM_PAYLOAD + i * ME_MFS_SYSTEM_INDEX_SIZE;
+                if (payload + ME_MFS_CHUNK_SIZE > (UINT32)mfs.size())
+                    return UString();
+                chunks[chunk] = mfs.mid(payload, ME_MFS_CHUNK_SIZE);
+                maxSystemChunk = maxSystemChunk < chunk ? chunk : maxSystemChunk;
+            }
+        }
+        else {
+            dataPageFound = true;
+            totalChunks = (totalChunks == 0 || first < totalChunks) ? first : totalChunks;
+            for (UINT32 i = 0; i < ME_MFS_DATA_CHUNKS; i++) {
+                if ((UINT8)mfs.at(start + ME_MFS_DATA_FLAGS_OFFSET + i) != 0)
+                    continue;
+                const UINT32 payload = start + ME_MFS_DATA_PAYLOAD + i * ME_MFS_DATA_INDEX_SIZE;
+                if (payload + ME_MFS_CHUNK_SIZE > (UINT32)mfs.size())
+                    return UString();
+                chunks[first + i] = mfs.mid(payload, ME_MFS_CHUNK_SIZE);
+            }
+        }
+    }
+
+    if (!dataPageFound)
+        totalChunks = maxSystemChunk + 1;
+    if (totalChunks < ME_MFS_MIN_CHUNKS)
+        return UString();
+
+    UByteArray volume(totalChunks * ME_MFS_CHUNK_SIZE, '\0');
+    for (std::map<UINT32, UByteArray>::const_iterator it = chunks.begin(); it != chunks.end(); ++it) {
+        if (it->first >= totalChunks || it->second.size() != ME_MFS_CHUNK_SIZE)
+            continue;
+        for (UINT32 i = 0; i < ME_MFS_CHUNK_SIZE; i++)
+            volume[it->first * ME_MFS_CHUNK_SIZE + i] = it->second[i];
+    }
+
+    // The volume header has the MFS signature, version, capacity and file count; file IDs follow at Eh
+    const UINT32 signature = mfsRead32(volume, 0);
+    if (signature != ME_MFS_VOLUME_SIGNATURE)
+        return UString();
+    const UINT16 fileCount = mfsRead16(volume, ME_MFS_VOLUME_COUNT_OFFSET);
+    if (fileCount == 0 || ME_MFS_VOLUME_IDS_OFFSET + (UINT32)fileCount * 2 > (UINT32)volume.size())
+        return UString();
+
+    bool initialized = false;
+    bool configured = false;
+    for (UINT32 id = 0; id < fileCount && id < ME_MFS_FILE_ID_COUNT; id++) {
+        const UINT16 chain = mfsRead16(volume, ME_MFS_VOLUME_IDS_OFFSET + id * 2);
+        if (chain == 0 || chain == ME_MFS_CHAIN_END_1 || chain == ME_MFS_CHAIN_END_2)
+            continue;
+        if (id <= ME_MFS_INITIALIZED_MAX_ID || id == ME_MFS_INITIALIZED_ID)
+            initialized = true;
+        else if (id == ME_MFS_CONFIGURED_ID_1 || id == ME_MFS_CONFIGURED_ID_2)
+            configured = true;
+    }
+    if (initialized)
+        return UString("Initialized");
+    if (configured)
+        return UString("Configured");
+    return UString("Unconfigured");
+}
+
 static UModelIndex addFptPartition(ParserContext & context, const UByteArray & region,
                                    const FPT_HEADER_ENTRY & entry, const UINT32 ownSize, const UINT32 offset,
                                    const UModelIndex & parent, UString & meVersion, const bool unlisted = false);
@@ -414,7 +571,7 @@ static void addFptBackup(ParserContext & context, const UByteArray & backupTable
 
 USTATUS parseFptRegion(ParserContext & context, const UByteArray & region, const UModelIndex & parent,
                        UModelIndex & index, UString & meVersion, const UINT32 localOffset, bool* checksumValid,
-                       const bool hasBackup)
+                       const bool hasBackup, MeRegionMetadata* metadata)
 {
     if (checksumValid)
         *checksumValid = false;
@@ -449,6 +606,57 @@ USTATUS parseFptRegion(ParserContext & context, const UByteArray & region, const
 
     // Add tree item
     index = addFptStore(context, region, romBypassVectorSize, localOffset, parent, NULL, checksumValid);
+
+    // Collect the generation, SKU hint, SVN and MFS state from the partition names and their data
+    if (metadata != NULL) {
+        bool hasMfs = false;
+        bool hasEfs = false;
+        bool hasAfs = false;
+        bool corporateHint = false;
+        for (size_t i = 0; i < entries.size(); i++) {
+            const UString partName = visibleAsciiOrHex(reinterpret_cast<const UINT8*>(entries[i].Name), 4);
+            if (partName == UString("MFS") || partName == UString("MFSB"))
+                hasMfs = true;
+            else if (partName == UString("EFFS") || partName == UString("EFS"))
+                hasEfs = true;
+            else if (partName == UString("AFSP")
+                     || partName == UString("DVLC")
+                     || partName == UString("NVMS")
+                     || partName == UString("DNXP"))
+                hasAfs = true;
+            if (partName == UString("WCOD") || partName == UString("LOCL") || partName == UString("FTUP"))
+                corporateHint = true;
+
+            const UINT32 partOffset = entries[i].Offset;
+            const UINT32 partSize = entries[i].Size;
+            if (partOffset > (UINT32)region.size() || partSize > (UINT32)region.size() - partOffset)
+                continue;
+            const UByteArray partition = region.mid(partOffset, partSize);
+            if (partName == UString("FTPR") || partName == UString("RBEP")) {
+                const UString svn = getMeSvnFromPartition(partition);
+                if (!svn.isEmpty())
+                    metadata->svn = svn;
+            }
+            if (partName == UString("MFS") && !partition.isEmpty()) {
+                metadata->fileSystemState = meMfsFileSystemState(partition);
+                if (metadata->fileSystemState.isEmpty())
+                    metadata->fileSystemState = UString("MFS present, state unknown");
+            }
+        }
+        if (hasMfs)
+            metadata->family = UString("CSME");
+        else if (hasAfs)
+            metadata->family = UString("TXE");
+        else if (hasEfs)
+            metadata->family = UString("ME/TXE");
+        if (corporateHint)
+            metadata->sku = UString("Corporate (partition hint)");
+        else if (hasMfs || hasEfs)
+            metadata->sku = UString("Consumer/unknown (partition hint)");
+        metadata->fptVersion = usprintf("%02Xh", (UINT32)ptHeader.HeaderVersion);
+        metadata->fitcVersion = usprintf("%u.%u.%u.%u", (UINT32)ptHeader.FitcMajor, (UINT32)ptHeader.FitcMinor,
+                                         (UINT32)ptHeader.FitcHotfix, (UINT32)ptHeader.FitcBuild);
+    }
 
     // Add partition table entries
     std::vector<FptPartitionInfo> partitions;

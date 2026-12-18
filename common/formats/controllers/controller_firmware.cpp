@@ -23,6 +23,90 @@
 
 #define MIN_TEXT_SIZE 4
 
+#define EC_TEXT_SCAN_SIZE     0x2000
+#define EC_VERSION_MIN_LENGTH 3
+#define EC_VERSION_MAX_LENGTH 12
+#define EC_ITE_SIGNATURE      0xA5
+#define EC_ASCII_MIN          0x20
+#define EC_ASCII_MAX          0x7F
+
+static bool ecVersionChar(const char c)
+{
+    return (c >= '0' && c <= '9') || c == '.';
+}
+
+// A version string in an EC image, such as V1.23 or 2.07, taken only from the first few kilobytes
+UString ecFirmwareVersion(const UByteArray & data)
+{
+    const UINT32 size = (UINT32)data.size() < EC_TEXT_SCAN_SIZE ? (UINT32)data.size() : EC_TEXT_SCAN_SIZE;
+    for (UINT32 i = 0; i + EC_VERSION_MIN_LENGTH - 1 < size; i++) {
+        UINT32 start = i;
+        if (data.at(start) == 'V' || data.at(start) == 'v') {
+            if (start + 1 >= size || data.at(start + 1) < '0' || data.at(start + 1) > '9')
+                continue;
+            start++;
+        }
+        else if (data.at(start) < '0' || data.at(start) > '9')
+            continue;
+
+        UINT32 end = start;
+        bool dot = false;
+        while (end < size && end - start < EC_VERSION_MAX_LENGTH && ecVersionChar(data.at(end))) {
+            dot = dot || data.at(end) == '.';
+            end++;
+        }
+        if (dot && end - start >= EC_VERSION_MIN_LENGTH)
+            return uFromLatin1(data.constData() + start, end - start);
+    }
+    return UString();
+}
+
+// The EC vendors whose firmware carries a recognisable marker: ITE starts with A5A5, ENE uses its name, and
+// Microchip images carry MCHP or the vendor name
+UString ecFirmwareVendor(const UByteArray & data)
+{
+    const UINT32 size = (UINT32)data.size();
+    if (size >= 2 && (UINT8)data.at(0) == EC_ITE_SIGNATURE && (UINT8)data.at(1) == EC_ITE_SIGNATURE)
+        return UString("ITE");
+    const UINT32 limit = size < EC_TEXT_SCAN_SIZE ? size : EC_TEXT_SCAN_SIZE;
+    std::string ascii;
+    for (UINT32 i = 0; i < limit; i++) {
+        const UINT8 c = (UINT8)data.at(i);
+        ascii += (c >= EC_ASCII_MIN && c < EC_ASCII_MAX) ? (char)c : ' ';
+    }
+    const UByteArray utf16Ene("E\0N\0E\0", 6);
+    if (ascii.find("ENE") != std::string::npos
+        || ascii.find("ene") != std::string::npos
+        || data.indexOf(utf16Ene) >= 0)
+        return UString("ENE");
+    if (ascii.find("MCHP") != std::string::npos
+        || ascii.find("Microchip") != std::string::npos
+        || ascii.find("MICROCHIP") != std::string::npos)
+        return UString("Microchip");
+    return UString();
+}
+
+// A BIOS padding block that carries a known EC vendor marker is EC firmware, not free space
+bool labelEcPadding(TreeModel* model, const UModelIndex & index)
+{
+    if (!model || !index.isValid())
+        return false;
+    const UByteArray data = model->body(index);
+    const UString vendor = ecFirmwareVendor(data);
+    if (vendor.isEmpty())
+        return false;
+    const UString version = ecFirmwareVersion(data);
+    ItemInfo info;
+    info.text("Type", "EC firmware");
+    info.text("Vendor", vendor);
+    if (!version.isEmpty())
+        info.text("Version", version);
+    info.size("Size", (UINT32)data.size());
+    model->setName(index, vendor + UString(" EC firmware"));
+    model->addInfo(index, info.below());
+    return true;
+}
+
 // The chips that controller firmware names in its texts. The last two run firmware of their own, which the code of
 // a controller can hold too, so their names count only for blocks that aren't a controller's
 static const struct {

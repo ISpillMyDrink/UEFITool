@@ -218,7 +218,8 @@ ifwiPartitionMap(ParserContext & context, std::vector<IfwiPartitionInfo> partiti
 // partition says so, and the redundancy flag adds a backup to each partition table
 static void addIfwiPartitions(ParserContext & context, const UByteArray & region,
                               const std::vector<IfwiPartitionInfo> & partitions, const bool isIfwi17,
-                              const bool redundant, const UModelIndex & parent, UString & meVersion)
+                              const bool redundant, const UModelIndex & parent, UString & meVersion,
+                              MeRegionMetadata* metadata)
 {
     for (size_t i = 0; i < partitions.size(); i++) {
         const IfwiPartitionInfo & entry = partitions[i];
@@ -254,14 +255,15 @@ static void addIfwiPartitions(ParserContext & context, const UByteArray & region
         const bool fptInBootPartition = isIfwi17 && startsWithFpt;
         const bool holdsFpt = (isData && emptyByte > UINT8_MAX) || (isBoot && fptInBootPartition);
         if (holdsFpt)
-            parseFptRegion(context, partition, partitionIndex, tableIndex, meVersion, 0, NULL, redundant);
+            parseFptRegion(context, partition, partitionIndex, tableIndex, meVersion, 0, NULL, redundant,
+                           metadata);
         else if (isBoot)
             parseBpdtRegion(context, partition, 0, 0, partitionIndex, tableIndex, meVersion);
     }
 }
 
 static USTATUS parseIfwi16Region(ParserContext & context, const UByteArray & region, const UModelIndex & parent,
-                                 UModelIndex & index, UString & meVersion)
+                                 UModelIndex & index, UString & meVersion, MeRegionMetadata* metadata)
 {
     IFWI_16_LAYOUT_HEADER header;
     if (!ByteReader(region).read(0, header)) {
@@ -279,7 +281,7 @@ static USTATUS parseIfwi16Region(ParserContext & context, const UByteArray & reg
     const std::vector<IfwiPartitionInfo> map =
         ifwiPartitionMap(context, ifwiPartitions(header.DataPartition, header.BootPartition), sizeof(header),
                          (UINT32)region.size(), ifwi16Messages, index);
-    addIfwiPartitions(context, region, map, false, false, parent, meVersion);
+    addIfwiPartitions(context, region, map, false, false, parent, meVersion, metadata);
     return U_SUCCESS;
 }
 
@@ -302,7 +304,7 @@ static void addIfwi17Checksum(ItemInfo & info, const UByteArray & region, const 
 }
 
 static USTATUS parseIfwi17Region(ParserContext & context, const UByteArray & region, const UModelIndex & parent,
-                                 UModelIndex & index, UString & meVersion)
+                                 UModelIndex & index, UString & meVersion, MeRegionMetadata* metadata)
 {
     const ByteReader reader(region);
     IFWI_17_LAYOUT_HEADER header;
@@ -348,7 +350,7 @@ static USTATUS parseIfwi17Region(ParserContext & context, const UByteArray & reg
     const std::vector<IfwiPartitionInfo> map =
         ifwiPartitionMap(context, partitions, headerSize, (UINT32)region.size(), ifwi17Messages, index);
     const bool redundant = (header.Flags & IFWI_17_FLAG_REDUNDANT) != 0;
-    addIfwiPartitions(context, region, map, true, redundant, parent, meVersion);
+    addIfwiPartitions(context, region, map, true, redundant, parent, meVersion, metadata);
     return U_SUCCESS;
 }
 
@@ -356,7 +358,7 @@ static USTATUS parseIfwi17Region(ParserContext & context, const UByteArray & reg
 // 1.7, whose data partitions always start with a partition table. Any region has bytes where the layouts keep the
 // data partition's offset, so one that points outside the region only means the region hasn't that layout
 static USTATUS parseMeRegionLayout(ParserContext & context, const UByteArray & meRegion, const UModelIndex & index,
-                                   UString & meVersion)
+                                   UString & meVersion, MeRegionMetadata* metadata)
 {
     const ByteReader reader(meRegion);
     UModelIndex ptIndex;
@@ -368,7 +370,7 @@ static USTATUS parseMeRegionLayout(ParserContext & context, const UByteArray & m
         return U_INVALID_ME_PARTITION_TABLE;
     }
     if (signature == FPT_HEADER_SIGNATURE || bypassedSignature == FPT_HEADER_SIGNATURE)
-        return parseFptRegion(context, meRegion, index, ptIndex, meVersion);
+        return parseFptRegion(context, meRegion, index, ptIndex, meVersion, 0, NULL, false, metadata);
 
     IFWI_16_LAYOUT_HEADER ifwi16Header;
     if (!reader.read(0, ifwi16Header)) {
@@ -377,7 +379,7 @@ static USTATUS parseMeRegionLayout(ParserContext & context, const UByteArray & m
         return U_INVALID_ME_PARTITION_TABLE;
     }
     if (reader.read(ifwi16Header.DataPartition.Offset, signature) && signature == FPT_HEADER_SIGNATURE)
-        return parseIfwi16Region(context, meRegion, index, ptIndex, meVersion);
+        return parseIfwi16Region(context, meRegion, index, ptIndex, meVersion, metadata);
 
     IFWI_17_LAYOUT_HEADER ifwi17Header;
     if (!reader.read(0, ifwi17Header)) {
@@ -386,7 +388,7 @@ static USTATUS parseMeRegionLayout(ParserContext & context, const UByteArray & m
         return U_INVALID_ME_PARTITION_TABLE;
     }
     if (reader.read(ifwi17Header.DataPartition.Offset, signature) && signature == FPT_HEADER_SIGNATURE)
-        return parseIfwi17Region(context, meRegion, index, ptIndex, meVersion);
+        return parseIfwi17Region(context, meRegion, index, ptIndex, meVersion, metadata);
 
     context.msgWarning(MeMessages::FormatUnknown, UString("Unknown ME region format"), index);
     return U_INVALID_ME_PARTITION_TABLE;
@@ -400,10 +402,23 @@ USTATUS parseMeRegionBody(ParserContext & context, const UModelIndex & index)
         return U_INVALID_PARAMETER;
 
     UString meVersion;
-    const USTATUS status = parseMeRegionLayout(context, context.model->body(index), index, meVersion);
+    MeRegionMetadata metadata;
+    const USTATUS status = parseMeRegionLayout(context, context.model->body(index), index, meVersion, &metadata);
     if (meVersion.isEmpty())
         meVersion = UString("unknown");
     context.model->addInfo(index, UString("Version: ") + meVersion + UString("\n"));
+    if (!metadata.family.isEmpty())
+        context.model->addInfoLine(index, UString("Family: ") + metadata.family);
+    if (!metadata.sku.isEmpty())
+        context.model->addInfoLine(index, UString("SKU: ") + metadata.sku);
+    if (!metadata.svn.isEmpty())
+        context.model->addInfoLine(index, UString("SVN: ") + metadata.svn);
+    if (!metadata.fptVersion.isEmpty())
+        context.model->addInfoLine(index, UString("FPT version: ") + metadata.fptVersion);
+    if (!metadata.fitcVersion.isEmpty())
+        context.model->addInfoLine(index, UString("FITC version: ") + metadata.fitcVersion);
+    if (!metadata.fileSystemState.isEmpty())
+        context.model->addInfoLine(index, UString("File system state: ") + metadata.fileSystemState);
     return status;
 }
 
@@ -418,5 +433,5 @@ USTATUS parseOsseRegionBody(ParserContext & context, const UModelIndex & index)
 
     UModelIndex ptIndex;
     UString version;
-    return parseIfwi17Region(context, context.model->body(index), index, ptIndex, version);
+    return parseIfwi17Region(context, context.model->body(index), index, ptIndex, version, NULL);
 }

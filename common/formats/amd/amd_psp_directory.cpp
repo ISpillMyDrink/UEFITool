@@ -740,6 +740,24 @@ USTATUS pspParsePSPEntries(ParserContext & context, const UByteArray & amdImage,
             break;
 
         const UINT32 fileOffset = pspFileOffset(context, amdImage, offset, offset, dirMode, e.Size, e.AddressMode);
+        if (!probe) {
+            context.imageState.amd.pspEntryCount++;
+            if (e.Writable)
+                context.imageState.amd.pspWritableCount++;
+            // A $PS1 file header has the firmware version as four bytes at 60h, most significant first
+            const ByteReader fileReader(amdImage);
+            UINT32 fileSignature = 0;
+            UINT32 version = 0;
+            if (fileOffset != UINT32_MAX
+                && fileReader.read((UINT64)fileOffset + offsetof(AMD_PSP_FILE_HEADER, Signature), fileSignature)
+                && fileSignature == AMD_PSP_FILE_HEADER_SIGNATURE
+                && fileReader.read((UINT64)fileOffset + AMD_PSP_FILE_VERSION_OFFSET, version)) {
+                const UString fileVersion = usprintf("%u.%u.%u.%u", (version >> 24) & 0xFF, (version >> 16) & 0xFF,
+                                                     (version >> 8) & 0xFF, version & 0xFF);
+                if (e.Type == AMD_FW_PSP_BOOTLOADER || context.imageState.amd.pspVersion.isEmpty())
+                    context.imageState.amd.pspVersion = fileVersion;
+            }
+        }
         UString fileName = pspFileName(e.Type);
         // Older directories keep data for waking from S3 under the type of the SEV driver, which is a signed file
         AMD_PSP_FILE_HEADER fileHeader;

@@ -38,6 +38,7 @@
 #include "utility.h"
 #include "formats/amd/amd_microcode.h"
 #include "formats/amd/amd_psp_file.h"
+#include "formats/controllers/controller_firmware.h"
 
 // Whether a volume cut short by the end of its data can only be missing free space: in a scratch tree,
 // its header and the files that are there parse, and its free space is empty up to the cut
@@ -181,8 +182,11 @@ static void addRawAreaPadding(ParserContext & context, const UINT32 offset, cons
     if (isAmdContainer(context, index) && model->type(index) != Types::PspFile) {
         PSP_FILE_ITEM file;
         while (pspNextUnlistedFile(data, offset, covered, file)) {
-            if (file.offset > covered)
-                addPadding(model, offset + covered, data.mid(covered, file.offset - covered), index);
+            if (file.offset > covered) {
+                const UModelIndex padding =
+                    addPadding(model, offset + covered, data.mid(covered, file.offset - covered), index);
+                labelEcPadding(model, padding);
+            }
             const UModelIndex fileIndex =
                 model->addItem(offset + file.offset, Types::PspFile, file.subtype, file.name, UString(), file.info,
                                UByteArray(), data.mid(file.offset, file.size), UByteArray(), Fixed, index);
@@ -190,8 +194,10 @@ static void addRawAreaPadding(ParserContext & context, const UINT32 offset, cons
             covered = file.offset + file.size;
         }
     }
-    if (covered < (UINT32)data.size())
-        addPadding(model, offset + covered, data.mid(covered), index);
+    if (covered < (UINT32)data.size()) {
+        const UModelIndex padding = addPadding(model, offset + covered, data.mid(covered), index);
+        labelEcPadding(model, padding);
+    }
 }
 
 USTATUS parseRawArea(ParserContext & context, const UModelIndex & index, const UINT32 areaOffset,

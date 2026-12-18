@@ -290,6 +290,56 @@ TEST_CASE("An AMI key file that holds a leaked key, or the hash of its modulus, 
     initKeyDatabase(path); // Which is gone, so that the other tests have no leaked keys
 }
 
+TEST_CASE("A Compatibility16 option ROM reports its declared size and PCI identity")
+{
+    // One 512-byte block, with its PCI data structure behind the pointer at 18h, or right at 18h in older ones
+    for (int i = 0; i < 2; i++) {
+        CAPTURE(i);
+        std::string rom(0x200, '\0');
+        rom[0] = 0x55;
+        rom[1] = (char)0xAA;
+        rom[2] = 1;
+        const size_t pcirOffset = i == 0 ? 0x40 : 0x18;
+        if (i == 0)
+            put(rom, 0x18, pcirOffset, 2);
+        rom.replace(pcirOffset, 4, "PCIR");
+        put(rom, pcirOffset + 4, 0x8086, 2);
+        put(rom, pcirOffset + 6, 0x1234, 2);
+        rom[pcirOffset + 14] = (char)0x03; // Subclass
+        rom[pcirOffset + 15] = (char)0x02; // Base class
+        put(rom, pcirOffset + 16, 1, 2);
+        const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+            1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_COMPATIBILITY16, rom)))));
+        TreeModel model;
+        FfsParser parser(&model);
+        REQUIRE(parser.parse(image) == U_SUCCESS);
+        CHECK(ParserInvariants(&model).verify(image).empty());
+        const UModelIndex section = firstItem(model, Types::Section);
+        REQUIRE(section.isValid());
+        const std::string info = str(model.info(section));
+        CHECK(info.find("Declared size: 200h (512)") != std::string::npos);
+        CHECK(info.find("Vendor ID: 8086h") != std::string::npos);
+        CHECK(info.find("Device ID: 1234h") != std::string::npos);
+        CHECK(info.find("Class code: 020300h") != std::string::npos);
+        CHECK(info.find("Image size: 200h (512)") != std::string::npos);
+    }
+}
+
+TEST_CASE("A volume in the non-UEFI part of a file's section area is found")
+{
+    const std::string inner = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x33, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'y')))));
+    std::string body("\x02\x00\x00\x26", 4); // A section size below its own header, so the rest is non-UEFI
+    body += inner;
+    const UByteArray image =
+        toBytes(ffsVolume(std::vector<std::string>(1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, body))));
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::Volume) == 2);
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
 TEST_SUITE_END();
 
 }

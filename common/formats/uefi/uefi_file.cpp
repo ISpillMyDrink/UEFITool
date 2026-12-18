@@ -35,6 +35,7 @@
 #include "uefi_volume.h"
 #include "uefi_section.h"
 #include "../ami/ami_nvar.h"
+#include "../controllers/controller_firmware.h"
 #include "../../parsercontext.h"
 
 // PEI apriori file
@@ -632,7 +633,11 @@ USTATUS parsePadFileBody(ParserContext & context, const UModelIndex & index)
                        UString(), UString(), UByteArray(), padding, UByteArray(), Fixed, index);
     context.msgWarning(FileMessages::NonUefiDataInPadFile, UString("Non-UEFI data found in padding file"),
                        dataIndex);
-    model->setName(index, UString("Non-empty padding file"));
+    const bool ecFirmware = labelEcPadding(model, dataIndex);
+    if (ecFirmware)
+        model->setName(index, UString("EC firmware padding file"));
+    else
+        model->setName(index, UString("Non-empty padding file"));
     (void)parseRawArea(context, dataIndex);
     return U_SUCCESS;
 }

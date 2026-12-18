@@ -484,6 +484,9 @@ USTATUS parseAMDImage(ParserContext & context, const UByteArray & amdImage, cons
     if (wrapped)
         return U_ITEM_NOT_FOUND;
     const bool banks = roms.size() > 1 || roms[0].start > 0 || roms[0].end < imageSize;
+    context.imageState.amd.pspVersion = UString();
+    context.imageState.amd.pspEntryCount = 0;
+    context.imageState.amd.pspWritableCount = 0;
 
     // Add AMD image tree item
     index = model->addItem(localOffset, Types::Image, Subtypes::AmdImage, "AMD image", UString(), UString(),
@@ -500,6 +503,13 @@ USTATUS parseAMDImage(ParserContext & context, const UByteArray & amdImage, cons
         context.imageState.imageBase = model->base(amdIndex);
         parseAmdRawAreas(context, amdIndex, false);
     }
+
+    if (!context.imageState.amd.pspVersion.isEmpty())
+        model->addInfoLine(amdIndex, UString("PSP version: ") + context.imageState.amd.pspVersion);
+    if (context.imageState.amd.pspEntryCount > 0)
+        model->addInfoLine(amdIndex,
+                           usprintf("PSP entries: %u (%u writable)", context.imageState.amd.pspEntryCount,
+                                    context.imageState.amd.pspWritableCount));
 
     context.imageState.amd.files.clear();
     context.imageState.amd.hpRegions.clear();

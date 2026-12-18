@@ -658,7 +658,8 @@ static void bruteForceJoinCutAreas(ParserContext & context, const UModelIndex & 
 }
 
 // An FPT follows a ROM bypass vector of 10h bytes when its header checksum covers them (header length 30h) or when
-// they are zero, as in ME regions; FPT 2.1 headers have none. A table starts at the vector when it has one
+// they are uniform 00h or FFh, as in ME regions and CSME 12+ EXTR images. A table starts at the vector when it has
+// one
 static bool fptStoreStartsAt(const UByteArray & data, const UINT32 offset)
 {
     for (UINT32 vector = 0; vector <= ME_ROM_BYPASS_VECTOR_SIZE; vector += ME_ROM_BYPASS_VECTOR_SIZE) {
@@ -670,11 +671,14 @@ static bool fptStoreStartsAt(const UByteArray & data, const UINT32 offset)
         const bool readable = roomForVector && ByteReader(data).read(signatureOffset, header);
         const bool lengthHoldsVector =
             readable && header.HeaderLength == ME_ROM_BYPASS_VECTOR_SIZE + sizeof(FPT_HEADER);
-        const bool zerosInFront = roomForVector
-            && data.mid((int)(signatureOffset - ME_ROM_BYPASS_VECTOR_SIZE), ME_ROM_BYPASS_VECTOR_SIZE)
-                == UByteArray(ME_ROM_BYPASS_VECTOR_SIZE, '\x00');
-        const bool hasVector =
-            readable && header.HeaderVersion != FPT_HEADER_VERSION_21 && (lengthHoldsVector || zerosInFront);
+        // The vector is zero-filled in ME images and FF-filled in CSME 12+ EXTR images. FPT 2.1 has no vector in
+        // the checksum, but the store still starts at the uniform prefix before the signature
+        UByteArray prefix;
+        if (roomForVector)
+            prefix = data.mid((int)(signatureOffset - ME_ROM_BYPASS_VECTOR_SIZE), ME_ROM_BYPASS_VECTOR_SIZE);
+        const bool uniformPrefix = prefix == UByteArray(ME_ROM_BYPASS_VECTOR_SIZE, '\x00')
+            || prefix == UByteArray(ME_ROM_BYPASS_VECTOR_SIZE, '\xFF');
+        const bool hasVector = readable && (lengthHoldsVector || uniformPrefix);
         if (hasVector == (vector > 0))
             return true;
     }

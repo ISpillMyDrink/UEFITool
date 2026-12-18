@@ -21,6 +21,8 @@
 #include "../../parserinvariants.h"
 #include "../../treemodel.h"
 #include "../../types.h"
+#include "../uefi/uefi_file.h"
+#include "../uefi/uefi_section.h"
 #include "controller_firmware.h"
 
 namespace {
@@ -45,6 +47,27 @@ TEST_CASE("The texts in SMSC controller firmware tell its kind, chip and compile
               .find("Flags: 020300h\nKind: Embedded controller\n"
                     "Chip: Microchip MEC1322\nCompile date: Jul 14 2026\nLoad address")
           != std::string::npos);
+}
+
+TEST_CASE("A BIOS padding block with an ENE or Microchip EC marker is labelled as EC firmware")
+{
+    const std::string volume = ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, std::string(32, 'x')))));
+    for (int variant = 0; variant < 2; variant++) {
+        CAPTURE(variant);
+        std::string padding(0x100, '\xFF');
+        const std::string marker = variant == 0 ? "ENE Technology Inc V2.07" : "MCHP EC V3.10";
+        const UString expectedName = variant == 0 ? UString("ENE EC firmware") : UString("Microchip EC firmware");
+        const std::string expectedVersion = variant == 0 ? "Version: 2.07" : "Version: 3.10";
+        padding.replace(0, marker.size(), marker);
+        TreeModel model;
+        FfsParser parser(&model);
+        REQUIRE(parser.parse(toBytes(padding + volume)) == U_SUCCESS);
+        const UModelIndex ecPadding = firstItem(model, Types::Padding);
+        REQUIRE(ecPadding.isValid());
+        CHECK(model.name(ecPadding) == expectedName);
+        CHECK(str(model.info(ecPadding)).find(expectedVersion) != std::string::npos);
+    }
 }
 
 TEST_SUITE_END();

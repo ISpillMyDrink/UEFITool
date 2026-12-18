@@ -17,10 +17,12 @@
 #include "../../../tests/unit/image_helpers.h"
 #include "../../../tests/unit/unit_tests.h"
 #include "../../ffsparser.h"
+#include "../../parserinvariants.h"
 #include "../../treemodel.h"
 #include "../../types.h"
 #include "uefi_acpi.h"
 #include "uefi_file.h"
+#include "uefi_section.h"
 
 namespace {
 
@@ -46,6 +48,20 @@ TEST_CASE("A raw file that repeats its length after the signature holds no ACPI 
         ffsVolume({ ffsFile(0x11, EFI_FV_FILETYPE_RAW, table), ffsFile(0x22, EFI_FV_FILETYPE_RAW, unfilled),
                     ffsFile(0x33, EFI_FV_FILETYPE_RAW, store) })));
     CHECK(countItems(model, Types::AcpiTable) == 2);
+}
+
+TEST_CASE("A raw section holding several ACPI definition blocks parses all of them")
+{
+    const std::string revision("\x02\x00\x00\x00", 4);
+    const std::string tables = acpiTable("SSDT", 0x40, 2, "OEMID TABLE_ID", revision, "INTL", revision)
+        + acpiTable("SSDT", 0x50, 2, "OEMID TABLE_ID", revision, "INTL", revision);
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, tables)))));
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(countItems(model, Types::AcpiTable) == 2);
+    CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
 TEST_SUITE_END();

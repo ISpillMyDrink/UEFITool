@@ -23,12 +23,151 @@
 #include "../../parserinvariants.h"
 #include "../../treemodel.h"
 #include "../../types.h"
+#include "../../third-party/zlib/zlib.h"
+#include "../uefi/uefi_file.h"
+#include "../uefi/uefi_section.h"
 #include "intel_cse_extension.h"
 #include "intel_fpt.h"
 
 namespace {
 
 TEST_SUITE_BEGIN("intel_fpt");
+
+#define MFS_TEST_PAGE_SIZE    0x2000
+#define MFS_TEST_CRC_MASK     0x3FFF
+#define MFS_TEST_CRC_POLY     0x1021
+#define MFS_TEST_PAGE_ID      0xAA557887
+#define MFS_TEST_VOL_SIG      0x724F6201
+#define MFS_TEST_SYSTEM_ID    0x104
+#define MFS_TEST_SYSTEM_INDEX 0x42
+#define MFS_TEST_VOLUME_SIZE  0x400
+#define MFS_TEST_FILE_COUNT   16
+#define UNKNOWN_SECTION_TYPE  0x30
+
+static UINT16 testMfsIndex(const UINT16 value, UINT16 crc)
+{
+    static UINT16 table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (UINT32 i = 0; i < 256; i++) {
+            UINT32 v = i << 8;
+            for (UINT32 bit = 0; bit < 8; bit++) {
+                const bool high = (v & 0x8000) != 0;
+                v <<= 1;
+                if (high)
+                    v ^= MFS_TEST_CRC_POLY;
+                v &= 0xFFFF;
+            }
+            table[i] = (UINT16)v;
+        }
+        ready = true;
+    }
+    const UINT8 bytes[2] = { (UINT8)(value & 0xFF), (UINT8)(value >> 8) };
+    for (UINT32 i = 0; i < 2; i++)
+        crc = (UINT16)((table[bytes[i] ^ (crc >> 8)] ^ (crc << 8)) & MFS_TEST_CRC_MASK);
+    return crc;
+}
+
+// A one-page MFS whose volume has 16 file IDs and the given low-level file present with one chunk
+static std::string mfsWithFile(const UINT16 file)
+{
+    std::string volume(MFS_TEST_VOLUME_SIZE, '\0');
+    put(volume, 0, MFS_TEST_VOL_SIG, 4);
+    put(volume, 4, 1, 4);
+    put(volume, 8, MFS_TEST_VOLUME_SIZE, 4);
+    put(volume, 0x0C, MFS_TEST_FILE_COUNT, 2);
+    put(volume, 0x0E + file * 2, 1, 2);
+
+    std::string page(MFS_TEST_PAGE_SIZE, '\0');
+    put(page, 0, MFS_TEST_PAGE_ID, 4);
+    UINT16 previous = 0;
+    for (UINT32 i = 0; i < MFS_TEST_FILE_COUNT; i++) {
+        const UINT16 id = (UINT16)(testMfsIndex(previous, MFS_TEST_CRC_MASK) ^ i);
+        put(page, 0x12 + i * 2, id, 2);
+        for (UINT32 b = 0; b < 0x40; b++)
+            page[MFS_TEST_SYSTEM_ID + i * MFS_TEST_SYSTEM_INDEX + b] = volume[i * 0x40 + b];
+        previous = (UINT16)i;
+    }
+    put(page, 0x12 + MFS_TEST_FILE_COUNT * 2, 0xFFFF, 2);
+    return page;
+}
+
+TEST_CASE("ME file system state comes from the MFS low-level file IDs")
+{
+    CHECK(meMfsFileSystemState(toBytes(mfsWithFile(8))) == UString("Initialized"));
+    CHECK(meMfsFileSystemState(toBytes(mfsWithFile(7))) == UString("Configured"));
+    CHECK(meMfsFileSystemState(toBytes(mfsWithFile(6))) == UString("Unconfigured"));
+}
+
+TEST_CASE("An ME region reports its manifest SVN, FPT version and partition hints")
+{
+    std::string file = meRegionFile(std::string(0x10, '\xFF'), 0x20);
+    std::string partition(0x1000, '\xFF');
+    partition.replace(0, 0x290, meManifest("FTPR", std::string()));
+    put(partition, 0x2C, 42, 4);
+    file.replace(0x1000, partition.size(), partition);
+    TreeModel model;
+    (void)regionItems(file, model);
+    const std::string info = str(model.info(model.index(0, 0)));
+    CHECK(info.find("Version: 6.2.50.1062") != std::string::npos);
+    CHECK(info.find("SVN: 42") != std::string::npos);
+    CHECK(info.find("FPT version: 20h") != std::string::npos);
+    CHECK(info.find("FITC version: 0.0.0.0") != std::string::npos);
+}
+
+TEST_CASE("An ME region reports CSME family and MFS state from its MFS partition")
+{
+    std::string file = meRegionFile(std::string(0x10, '\xFF'), 0x20);
+    file.replace(0x30, 4, std::string("MFS\0", 4));
+    put(file, 0x3C, 0x2000, 4);
+    file.resize(0x3000, '\xFF');
+    const std::string page = mfsWithFile(8);
+    file.replace(0x1000, page.size(), page);
+    TreeModel model;
+    (void)regionItems(file, model);
+    const std::string info = str(model.info(model.index(0, 0)));
+    CHECK(info.find("Family: CSME") != std::string::npos);
+    CHECK(info.find("SKU: Consumer/unknown (partition hint)") != std::string::npos);
+    CHECK(info.find("File system state: Initialized") != std::string::npos);
+}
+
+TEST_CASE("The brute-force search starts an FPT 2.1 store at its FF vector")
+{
+    std::string fpt(0x2000, '\xFF');
+    put(fpt, 0x10, FPT_HEADER_SIGNATURE, 4);
+    put(fpt, 0x14, 1, 4);
+    fpt[0x18] = (char)FPT_HEADER_VERSION_21;
+    fpt[0x19] = 0x10;
+    fpt[0x1A] = 0x20;
+    put(fpt, 0x24, 0, 4);
+    fpt.replace(0x30, 4, "TEST");
+    put(fpt, 0x34, 0xFFFFFFFF, 4);
+    put(fpt, 0x38, 0x1000, 4);
+    put(fpt, 0x3C, 0x100, 4);
+    fpt[0x30 + 0x1F] = 0;
+    fpt.replace(0x1000, 16, "PARTITION DATA!!");
+    const UINT32 crc = (UINT32)crc32(0, reinterpret_cast<const Bytef*>(fpt.data() + 0x10), 0x40);
+    put(fpt, 0x24, crc, 4);
+    const UByteArray image = toBytes(ffsVolume(std::vector<std::string>(
+        1, ffsFile(0x11, EFI_FV_FILETYPE_FREEFORM, ffsSection(UNKNOWN_SECTION_TYPE, fpt)))));
+
+    TreeModel model;
+    FfsParser parser(&model);
+    parser.setBruteForce(true);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+
+    const UModelIndex section = firstItem(model, Types::Section);
+    const UModelIndex store = firstItem(model, Types::FptStore);
+    const UModelIndex partition = firstItem(model, Types::FptPartition);
+    REQUIRE(section.isValid());
+    REQUIRE(store.isValid());
+    REQUIRE(partition.isValid());
+    const UINT32 bodyBase = model.base(section) + model.headerSize(section);
+    CHECK(model.base(store) == bodyBase);
+    CHECK(model.base(partition) == bodyBase + 0x1000);
+    CHECK(std::string(model.body(partition).constData(), 16) == "PARTITION DATA!!");
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
 
 TEST_CASE("Code partitions behind the last one of an ME partition table are found by their manifests")
 {

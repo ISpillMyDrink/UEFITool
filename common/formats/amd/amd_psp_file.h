@@ -29,6 +29,8 @@ struct ParserContext;
 // A PSP file can have a header of 100h bytes with this signature
 #define AMD_PSP_FILE_HEADER_SIGNATURE 0x31535024 // "$PS1"
 #define AMD_PSP_FILE_HEADER_SIZE      0x100
+// Four version bytes of a $PS1 file, most significant first
+#define AMD_PSP_FILE_VERSION_OFFSET 0x60
 
 // The types of the signature behind the signed data of a PSP file, and their sizes
 #define AMD_PSP_SIGNATURE_TYPE_RSA2048 0

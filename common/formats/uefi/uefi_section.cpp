@@ -39,6 +39,7 @@
 #include "../phoenix/phoenix_evsa.h"
 #include "../phoenix/phoenix_volume.h"
 #include "uefi_default_settings.h"
+#include "uefi_option_rom.h"
 #include "uefi_package_offsets.h"
 #include "../../iteminfo.h"
 #include "../../records.h"
@@ -210,6 +211,8 @@ USTATUS parseSections(ParserContext & context, const UByteArray & sections, cons
                 UString(), UString(), UByteArray(), sections.mid(sectionOffset), UByteArray(), Fixed, index);
             context.msgWarning(SectionMessages::NonUefiData, UString("Non-UEFI data found in sections area"),
                                dataIndex);
+            // The opaque part can still hold a volume or an image a vendor put there without a section
+            (void)parseRawArea(context, dataIndex);
             break;
         }
 
@@ -756,6 +759,43 @@ USTATUS parsePostcodeSectionHeader(ParserContext & context, const UByteArray & s
     return U_SUCCESS;
 }
 
+// A legacy option ROM in a Compatibility16 section reports its header size and, behind its pointer at 18h,
+// the PCI data structure that names the device. Some images place the structure right at 18h
+static bool readCompatibility16Pcir(const ByteReader & reader, PCI_DATA_STRUCTURE & pcir)
+{
+    UINT16 pcirOffset = 0;
+    if (!reader.read(PCI_EXPANSION_ROM_PCIR_OFFSET, pcirOffset))
+        return false;
+    if (reader.read(pcirOffset, pcir) && pcir.Signature == PCI_DATA_STRUCTURE_SIGNATURE)
+        return true;
+    return reader.read(PCI_EXPANSION_ROM_PCIR_OFFSET, pcir) && pcir.Signature == PCI_DATA_STRUCTURE_SIGNATURE;
+}
+
+USTATUS parseCompatibility16SectionBody(ParserContext & context, const UModelIndex & index)
+{
+    TreeModel* model = context.model;
+    const UByteArray body = model->body(index);
+    const ByteReader reader(body);
+    UINT16 signature = 0;
+    if (!reader.read(0, signature) || signature != PCI_EXPANSION_ROM_SIGNATURE)
+        return U_SUCCESS; // Legacy code without an option ROM header stays opaque
+
+    UINT8 sizeBlocks = 0;
+    (void)reader.read(sizeof(UINT16), sizeBlocks);
+    ItemInfo info;
+    info.size("Declared size", (UINT32)sizeBlocks * PCI_EXPANSION_ROM_BLOCK_SIZE);
+    PCI_DATA_STRUCTURE pcir = { };
+    if (readCompatibility16Pcir(reader, pcir)) {
+        info.text("PCIR", "present");
+        info.hex("Vendor ID", pcir.VendorId, 4);
+        info.hex("Device ID", pcir.DeviceId, 4);
+        info.text("Class code", usprintf("%02X%02X%02Xh", pcir.BaseClass, pcir.SubClass, pcir.Interface));
+        info.size("Image size", (UINT32)pcir.ImageLength * PCI_EXPANSION_ROM_BLOCK_SIZE);
+    }
+    model->addInfo(index, info.below());
+    return U_SUCCESS;
+}
+
 USTATUS parseSectionBody(ParserContext & context, const UModelIndex & index)
 {
     TreeModel* model = context.model;
@@ -785,8 +825,8 @@ USTATUS parseSectionBody(ParserContext & context, const UModelIndex & index)
         case EFI_SECTION_USER_INTERFACE:        return parseUiSectionBody(context, index);
         case EFI_SECTION_FIRMWARE_VOLUME_IMAGE: return parseRawArea(context, index);
         case EFI_SECTION_RAW:                   return parseRawSectionBody(context, index);
+        case EFI_SECTION_COMPATIBILITY16:       return parseCompatibility16SectionBody(context, index);
         // No parsing needed
-        case EFI_SECTION_COMPATIBILITY16:
         case PHOENIX_SECTION_POSTCODE:
         case INSYDE_SECTION_POSTCODE:
         default:                          return U_SUCCESS;

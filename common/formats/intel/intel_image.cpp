@@ -31,6 +31,7 @@
 #include "intel_fpt.h"
 #include "intel_ifwi.h"
 #include "intel_imd.h"
+#include "../controllers/controller_firmware.h"
 
 // The state of a region that holds one byte value only, which needs no further parsing. Returns whether it is
 // empty
@@ -255,7 +256,18 @@ static USTATUS parseGenericRegion(ParserContext & context, const UINT8 subtype, 
 
     ItemInfo info;
     (void)addEmptyState(info, region);
-    const UString name = itemSubtypeToUString(Types::Region, subtype) + UString(" region");
+    UString name = itemSubtypeToUString(Types::Region, subtype) + UString(" region");
+    if (subtype == Subtypes::EcRegion) {
+        // An EC region is EC firmware even when its vendor marker isn't one this tool knows
+        const UString vendor = ecFirmwareVendor(region);
+        name = vendor.isEmpty() ? UString("EC firmware") : vendor + UString(" EC firmware");
+        if (!vendor.isEmpty())
+            info.text("Vendor", vendor);
+        const UString version = vendor.isEmpty() ? UString() : ecFirmwareVersion(region);
+        if (!version.isEmpty())
+            info.text("Version", version);
+        info.size("Size", (UINT32)region.size());
+    }
     index = context.model->addItem(localOffset, Types::Region, subtype, name, UString(), info.lines(),
                                    UByteArray(), region, UByteArray(), Fixed, parent);
     return U_SUCCESS;

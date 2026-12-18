@@ -44,6 +44,7 @@
 #include "../../types.h"
 #include "../../utility.h"
 #include "amd_psp_directory.h"
+#include "amd_psp_file.h"
 #include "../uefi/uefi_file.h"
 
 namespace {
@@ -282,6 +283,39 @@ TEST_CASE("A combo directory entry whose directory is past the end of the image 
               "Directory table location (FFFFF000h) pointed to by Combo directory table (entry 1) is invalid")
           == 1);
     CHECK_FALSE(hasMessage(parser, "Directory table location (21000h)"));
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("An AMD image reports the PSP bootloader version and entry flags")
+{
+    const UINT32 imageAddress = 0xFFFC0000;
+    std::string bytes(0x40000, '\xFF');
+    placeAmdDirectories(bytes, std::vector<std::string>());
+    // A writable bootloader entry: the writable bit is bit 2 of the flags at offset 2
+    std::string entry(16, '\0');
+    entry[0] = (char)AMD_FW_PSP_BOOTLOADER;
+    put(entry, 2, 0x4, 2);
+    put(entry, 4, 0x100, 4);
+    put(entry, 8, imageAddress + 0x23000, 8);
+    const std::string directory =
+        amdDirectory(AMD_PSP_DIRECTORY_HEADER_SIGNATURE, std::vector<std::string>(1, entry));
+    bytes.replace(0x21000, directory.size(), directory);
+    std::string header(0x100, '\0');
+    header.replace(0x10, 4, "$PS1");
+    put(header, AMD_PSP_FILE_VERSION_OFFSET, 0x00080174, 4);
+    put(header, 0x6C, 0x100, 4);
+    bytes.replace(0x23000, header.size(), header);
+    const UByteArray image = toBytes(bytes);
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(model.rowCount() == 1);
+    const UModelIndex root = model.index(0, 0);
+    CHECK(model.type(root) == Types::Image);
+    CHECK(model.subtype(root) == Subtypes::AmdImage);
+    const std::string info = str(model.info(root));
+    CHECK(info.find("PSP version: 0.8.1.116") != std::string::npos);
+    CHECK(info.find("PSP entries: 1 (1 writable)") != std::string::npos);
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 

@@ -280,6 +280,41 @@ TEST_CASE("Data outside of every region of an Intel image is searched for volume
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
+TEST_CASE("An EC region is named as EC firmware with its vendor and version")
+{
+    // An EC region with no known marker is still EC firmware
+    std::string plainEc(0x1000, 'Z');
+    plainEc[0] = '\0';
+    std::vector<std::vector<UINT16>> regions;
+    regions.push_back(region(Subtypes::EcRegion, 1, 1));
+    regions.push_back(region(Subtypes::BiosRegion, 2, 2));
+    std::string image = intelDescriptor(regions) + plainEc + ffsVolume(std::vector<std::string>(), 0x1000);
+    {
+        TreeModel model;
+        FfsParser parser(&model);
+        REQUIRE(parser.parse(toBytes(image)) == U_SUCCESS);
+        const UModelIndex ec = firstOfSubtype(model, Types::Region, Subtypes::EcRegion);
+        REQUIRE(ec.isValid());
+        CHECK(model.name(ec) == UString("EC firmware"));
+        CHECK(str(model.info(ec)).find("Size: 1000h (4096)") != std::string::npos);
+        CHECK(ParserInvariants(&model).verify(toBytes(image)).empty());
+    }
+
+    // ITE firmware starts with A5A5 and carries a version in its first kilobytes
+    std::string ite(0x1000, '\xFF');
+    ite.replace(0, 4, "\xA5\xA5\xA5\xA5");
+    ite.replace(4, 12, "ITE EC V1.03");
+    image = intelDescriptor(regions) + ite + ffsVolume(std::vector<std::string>(), 0x1000);
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(toBytes(image)) == U_SUCCESS);
+    const UModelIndex ec = firstOfSubtype(model, Types::Region, Subtypes::EcRegion);
+    REQUIRE(ec.isValid());
+    CHECK(model.name(ec) == UString("ITE EC firmware"));
+    CHECK(str(model.info(ec)).find("Vendor: ITE") != std::string::npos);
+    CHECK(str(model.info(ec)).find("Version: 1.03") != std::string::npos);
+}
+
 TEST_SUITE_END();
 
 }

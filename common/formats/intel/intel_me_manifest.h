@@ -63,6 +63,8 @@ typedef struct ME_VERSION_ {
 
 #define ME_VERSION_SIGNATURE  0x4E414D24 //$MAN
 #define ME_VERSION_SIGNATURE2 0x324E4D24 //$MN2
+// The TCB SVN is 10h bytes after the manifest tag, at the manifest header's security version
+#define ME_VERSION_SVN_OFFSET 0x10
 
 // The header versions whose signature is known. The first is signed with RSASSA-PKCS1-v1_5 and SHA-256, the
 // others with RSASSA-PSS and SHA-384. The last has an XMSS key and signature behind the RSA signature
@@ -80,6 +82,9 @@ UByteArray cpdManifestPublicKeyPem(const UByteArray & manifest);
 
 // The version of the first manifest found in a partition, or an empty text if it has none
 UString getMeVersionFromPartition(const UByteArray & partition);
+
+// The TCB security version number of the first manifest found in a partition, or an empty text if it has none
+UString getMeSvnFromPartition(const UByteArray & partition);
 
 // Adds the item of a manifest, whose header ends with its key and signature, and reports a leaked key
 UModelIndex addMeManifest(ParserContext & context, const UINT32 offset, const UINT8 type, const UINT8 subtype,

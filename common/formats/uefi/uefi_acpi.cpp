@@ -21,12 +21,58 @@
 #include "../../types.h"
 #include "../../utility.h"
 
-// Adds the ACPI table that fills a raw section or raw file as its child
+// Adds the ACPI tables that fill a raw section or raw file as its children. One section can hold several
+// tables, which is how vendors pack the many SSDTs of a board without one section each
 USTATUS parseAcpiTableBody(ParserContext & context, const UModelIndex & index)
 {
     TreeModel* model = context.model;
-    UModelIndex tableIndex;
-    return parseAcpiTable(context, model->body(index), (UINT32)model->header(index).size(), index, tableIndex);
+    const UByteArray body = model->body(index);
+    const UINT32 headerSize = (UINT32)model->header(index).size();
+    const ByteReader reader(body);
+    std::vector<std::pair<UINT32, UINT32>> tables; // offset and length
+    UINT32 offset = 0;
+
+    while ((UINT64)offset + sizeof(EFI_ACPI_DESCRIPTION_HEADER) <= (UINT64)body.size()) {
+        EFI_ACPI_DESCRIPTION_HEADER header;
+        if (!reader.read(offset, header)
+            || header.Length < sizeof(EFI_ACPI_DESCRIPTION_HEADER)
+            || !acpiSignatureValid(header.Signature)
+            || (UINT64)offset + header.Length > (UINT64)body.size())
+            break;
+        tables.push_back(std::make_pair(offset, (UINT32)header.Length));
+        offset += header.Length;
+    }
+
+    // One table has to fill the section, as before: other structures with a 4CC and a length, such as an FSP
+    // header followed by its data, must stay raw instead of becoming an ACPI table plus padding
+    if (tables.empty() || (tables.size() == 1 && offset != (UINT32)body.size()))
+        return U_ITEM_NOT_FOUND;
+
+    // Several tables in one section are the definition blocks a vendor packed together, not any run of 4CC
+    // structures; FSP headers and the like never get here as ACPI tables
+    if (tables.size() > 1) {
+        for (size_t i = 0; i < tables.size(); i++) {
+            EFI_ACPI_DESCRIPTION_HEADER header;
+            if (!reader.read(tables[i].first, header))
+                return U_ITEM_NOT_FOUND;
+            const UString signature = paddedString(header.Signature, sizeof(header.Signature));
+            if (signature != UString("DSDT") && signature != UString("SSDT") && signature != UString("PSDT"))
+                return U_ITEM_NOT_FOUND;
+        }
+    }
+
+    for (size_t i = 0; i < tables.size(); i++) {
+        UModelIndex tableIndex;
+        if (parseAcpiTable(context, body.mid(tables[i].first, (int)tables[i].second), headerSize + tables[i].first,
+                           index, tableIndex)
+            != U_SUCCESS)
+            return U_ITEM_NOT_FOUND;
+    }
+
+    // Bytes after the last table are not another table, so they stay as one padding child
+    if (offset < (UINT32)body.size())
+        addPadding(model, headerSize + offset, body.mid(offset), index);
+    return U_SUCCESS;
 }
 
 // Adds the ACPI table that fills the given bytes as a child of parent, at localOffset in its data

@@ -126,7 +126,9 @@ struct AmdImageState {
           missingStart(0),
           outOfRange(0),
           insertAnywhere(false),
-          directoryDepth(0)
+          directoryDepth(0),
+          pspEntryCount(0),
+          pspWritableCount(0)
     { }
 
     UINT64 maxOffset;
@@ -137,6 +139,9 @@ struct AmdImageState {
     UINT32 outOfRange;
     bool insertAnywhere;
     UINT32 directoryDepth;
+    UString pspVersion;
+    UINT32 pspEntryCount;
+    UINT32 pspWritableCount;
     std::set<UINT32> probedDirectories;
     std::vector<PSP_FILE_SPEC> files;
     std::vector<PSP_FILE_ITEM> deferredFiles;

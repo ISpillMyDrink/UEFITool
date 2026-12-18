@@ -98,6 +98,13 @@ UString controllerCompileDate(const UByteArray & code);
 // Adds the kind, the chip and the compile date to an item. Its type stays as it is when no text tells the kind
 void describeControllerCode(const UByteArray & code, ControllerFirmwareInfo & item);
 
+// The vendor of an EC firmware image from its markers: ITE A5A5 at the start, ENE or Microchip text
+UString ecFirmwareVendor(const UByteArray & data);
+// The first version-like number in the start of EC firmware, or an empty text
+UString ecFirmwareVersion(const UByteArray & data);
+// Labels a BIOS padding block that carries a known EC vendor marker as EC firmware
+bool labelEcPadding(TreeModel* model, const UModelIndex & index);
+
 // Verifies a little-endian RSA signature with the exponent 10001h. Those with a 2048-bit key are made with PKCS#1
 // v1.5 and SHA256, those with a 3072-bit one with PSS and SHA384
 bool controllerSignatureValid(const std::string & key, const std::string & signature, const UByteArray & data);

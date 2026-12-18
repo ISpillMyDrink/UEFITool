@@ -103,13 +103,28 @@ typedef struct FPT_HEADER_ENTRY_ {
 // Restore previous packing rules
 #pragma pack(pop)
 
+// The facts about an ME region that its FPT and MFS partitions give besides the version
+struct MeRegionMetadata {
+    UString family;
+    UString sku;
+    UString svn;
+    UString fptVersion;
+    UString fitcVersion;
+    UString fileSystemState;
+};
+
+// The CSE file system state from an MFS partition: Initialized, Configured, Unconfigured or empty
+UString meMfsFileSystemState(const UByteArray & mfs);
+
 // An FPT and its partitions, laid out as in an ME region, at localOffset of parent: the table at the start or
 // behind the ROM bypass vector, the partitions where its entries put them. meVersion gets the version of the FTPR
 // or RBEP partition, checksumValid whether the header has a checksum the parser can check, and it matches, and
-// hasBackup asks for the backup of the table at FPT_BACKUP_DISTANCE
+// hasBackup asks for the backup of the table at FPT_BACKUP_DISTANCE. metadata, when given, collects the partition
+// names, SVN, FPT and FITC versions and MFS state
 USTATUS parseFptRegion(ParserContext & context, const UByteArray & region, const UModelIndex & parent,
                        UModelIndex & index, UString & meVersion, const UINT32 localOffset = 0,
-                       bool* checksumValid = NULL, const bool hasBackup = false);
+                       bool* checksumValid = NULL, const bool hasBackup = false,
+                       MeRegionMetadata* metadata = NULL);
 
 // An FPT and its partitions at localOffset of parent, laid out as in an ME region. checksumValid tells whether the
 // header has a checksum the parser knows how to check, and it matches
