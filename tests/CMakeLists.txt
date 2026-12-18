@@ -26,6 +26,7 @@ SET(COMMON ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 
 INCLUDE(${COMMON}/sources.cmake)
 
+LIST(APPEND COMMON_SOURCES ${COMMON_BUILDER_SOURCES})
 IF(NOT UEFITOOL_TESTS_USE_QT)
   LIST(APPEND COMMON_SOURCES ${COMMON_NONQT_SOURCES})
 ENDIF()
@@ -165,6 +166,8 @@ ADD_EXECUTABLE(uefitool_unit_tests unit/unit_main.cpp unit/image_helpers.cpp
                unit/parsercontext_tests.cpp
                unit/protectedranges_tests.cpp
                unit/iteminfo_tests.cpp
+               unit/hiiparser_tests.cpp
+               unit/nvrameditor_tests.cpp
                ${COMMON}/compression/intel_split_code_tests.cpp
                ${COMMON}/compression/tiano_tests.cpp
                ${COMMON}/formats/absolute/absolute_agent_tests.cpp

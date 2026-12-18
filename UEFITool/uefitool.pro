@@ -21,6 +21,8 @@ HEADERS += uefitool.h \
  hexspinbox.h \
  ../common/databases.h \
  ../common/nvramparser.h \
+ ../common/hiiparser.h \
+ ../common/nvrameditor.h \
  ../common/basetypes.h \
  ../common/bounds_safety.h \
  ../common/bytereader.h \
@@ -216,6 +218,8 @@ SOURCES += uefitool_main.cpp \
  ../common/types.cpp \
  ../common/utility.cpp \
  ../common/ffsbuilder.cpp \
+ ../common/hiiparser.cpp \
+ ../common/nvrameditor.cpp \
  ../common/ffsparser.cpp \
  ../common/bruteforce.cpp \
  ../common/messages.cpp \

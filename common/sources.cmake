@@ -8,6 +8,8 @@ SET(COMMON_SOURCES
  databases.cpp
  ffsparser.cpp
  ffsreport.cpp
+ hiiparser.cpp
+ nvrameditor.cpp
  iteminfo.cpp
  messages.cpp
  nvramparser.cpp
