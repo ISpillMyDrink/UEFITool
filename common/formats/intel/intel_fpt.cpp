@@ -444,7 +444,12 @@ static bool addFpt21Header(ItemInfo & info, const UByteArray & table, const FPT_
     info.hex("SPS flags", header.SPSFlags);
     addFitcVersion(info, header.FitcMajor, header.FitcMinor, header.FitcHotfix, header.FitcBuild);
     UByteArray covered = table;
-    memset(covered.data() + offsetof(FPT_HEADER_21, HeaderCrc32), 0, sizeof(header.HeaderCrc32));
+    const size_t crcOffset = offsetof(FPT_HEADER_21, HeaderCrc32);
+    if (covered.size() < (int)(crcOffset + sizeof(header.HeaderCrc32))) {
+        info.text("CRC32 checksum", UString("invalid"));
+        return false;
+    }
+    memset(covered.data() + crcOffset, 0, sizeof(header.HeaderCrc32));
     const UINT32 calculated =
         (UINT32)crc32(0, reinterpret_cast<const UINT8*>(covered.constData()), (UINT32)covered.size());
     info.checksum("CRC32 checksum", header.HeaderCrc32, calculated, 8);

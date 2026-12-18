@@ -81,7 +81,7 @@ static UINT32 pspFileParts(const ByteReader & reader, const UINT32 offset, const
                            std::vector<AMD_PSP_FILE_PART> & parts)
 {
     parts.clear();
-    AMD_PSP_FILE_HEADER header;
+    AMD_PSP_FILE_HEADER header = { };
     if (size < AMD_PSP_FILE_HEADER_SIZE || !reader.read(offset, header))
         return 0;
     UINT64 next = pspPartSize(header);
@@ -254,7 +254,7 @@ static UINT32 listedFileSize(const ByteReader & reader, const PSP_FILE_SPEC & f)
     const UINT32 partsEnd = pspFileParts(reader, f.offset, f.size, parts);
     if (partsEnd != 0)
         return partsEnd;
-    AMD_PSP_FILE_HEADER header;
+    AMD_PSP_FILE_HEADER header = { };
     if (reader.read(f.offset, header))
         return pspFileSize(header, f.size);
     return f.size;
@@ -438,7 +438,7 @@ void pspAddFileParts(ParserContext & context, const UByteArray & data, const PSP
         if (i + 1 < parts.size())
             partEnd = parts[i + 1].Offset;
         const UINT32 maxSize = partEnd - partOffset;
-        AMD_PSP_FILE_HEADER header;
+        AMD_PSP_FILE_HEADER header = { };
         (void)reader.read(partOffset, header);
         UINT32 partSize = 0;
         if (pspPartSize(header) >= AMD_PSP_FILE_HEADER_SIZE && pspPartSize(header) <= maxSize) {
@@ -472,7 +472,7 @@ bool pspNextUnlistedFile(const UByteArray & data, const UINT32 dataOffset, const
     for (UINT64 i = first; reader.fits(i, AMD_PSP_FILE_HEADER_SIZE); i += AMD_PSP_FILE_HEADER_SIZE) {
         const UINT32 offset = (UINT32)i;
         const UINT32 maxSize = dataSize - offset;
-        AMD_PSP_FILE_HEADER header;
+        AMD_PSP_FILE_HEADER header = { };
         (void)reader.read(i, header);
         if (header.Signature == AMD_PSP_FILE_HEADER_SIGNATURE) {
             const UINT64 size = pspPartSize(header);

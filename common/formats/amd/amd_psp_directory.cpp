@@ -919,7 +919,7 @@ USTATUS pspParseDirectory(ParserContext & context, const UByteArray & amdImage, 
     switch (type) {
         case Subtypes::PSPDirectory:
         case Subtypes::BIOSDirectory: {
-            AMD_PSPBIOS_COMMON_HEADER hdr;
+            AMD_PSPBIOS_COMMON_HEADER hdr = { };
             (void)reader.read(offset, hdr);
             const UINT32 blockSizeShift = hdr.Version ? (UINT32)hdr.v1.SpiBlockSize : (UINT32)hdr.SpiBlockSize;
             spiEraseBlockSize = 4096 << blockSizeShift;
@@ -941,7 +941,7 @@ USTATUS pspParseDirectory(ParserContext & context, const UByteArray & amdImage, 
             break;
         }
         default: {
-            AMD_PSP_COMBO_DIRECTORY_HEADER hdr;
+            AMD_PSP_COMBO_DIRECTORY_HEADER hdr = { };
             (void)reader.read(offset, hdr);
             headerSize = sizeof(AMD_PSP_COMBO_DIRECTORY_HEADER);
             numEntries = hdr.NumEntries;
@@ -1038,7 +1038,7 @@ USTATUS pspParseDirectory(ParserContext & context, const UByteArray & amdImage, 
         ItemInfo info;
         info.number("Entry count", numEntries);
         info.checksum("Checksum", checksum, calcChecksum, 8);
-        AMD_PSPBIOS_COMMON_HEADER hdr;
+        AMD_PSPBIOS_COMMON_HEADER hdr = { };
         const bool additionalInfo = type != Subtypes::ComboDirectory && reader.read(offset, hdr);
         if (additionalInfo && !additionalInfoKnown) {
             info.text("Additional info", usprintf("%08Xh, of unknown meaning", hdr.AdditionalInfo.raw));
