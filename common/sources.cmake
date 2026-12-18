@@ -7,6 +7,7 @@ SET(COMMON_SOURCES
  bruteforce.cpp
  databases.cpp
  ffsparser.cpp
+ ffsops.cpp
  ffsreport.cpp
  hiiparser.cpp
  nvrameditor.cpp

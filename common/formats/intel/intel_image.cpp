@@ -173,6 +173,31 @@ static USTATUS parseBiosRegion(ParserContext & context, const UByteArray & bios,
     return parseRawArea(context, index);
 }
 
+// Adds a region of the subtype given, with the parser that format has, if any
+USTATUS parseIntelRegion(ParserContext & context, const UINT8 subtype, const UByteArray & region,
+                         const UINT32 localOffset, const UModelIndex & parent, UModelIndex & index)
+{
+    switch (subtype) {
+        case Subtypes::BiosRegion:    return parseBiosRegion(context, region, localOffset, parent, index);
+        case Subtypes::MeRegion:      return parseMeRegion(context, region, localOffset, parent, index);
+        case Subtypes::GbeRegion:     return parseGbeRegion(context, region, localOffset, parent, index);
+        case Subtypes::PdrRegion:     return parsePdrRegion(context, region, localOffset, parent, index);
+        case Subtypes::OsseRegion:    return parseOsseRegion(context, region, localOffset, parent, index);
+        case Subtypes::DevExp1Region: return parseDevExp1Region(context, region, localOffset, parent, index);
+        default:                      break;
+    }
+    USTATUS result = parseGenericRegion(context, subtype, region, localOffset, parent, index);
+    if (result || !index.isValid())
+        return result;
+    // Vendors keep copies of volumes and other firmware in these regions, and finding none is no error
+    result = parseRawArea(context, index);
+    if (result && result != U_STORES_NOT_FOUND && result != U_VOLUMES_NOT_FOUND && result != U_INVALID_VOLUME)
+        return result;
+    if (context.model->rowCount(index) == 0)
+        addPadding(context.model, localOffset, region, index);
+    return U_SUCCESS;
+}
+
 // The regions an Intel image's descriptor places, and the paddings between them
 struct IntelRegionMap {
     std::vector<IntelRegion> regions;

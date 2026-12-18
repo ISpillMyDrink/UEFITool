@@ -218,6 +218,7 @@ SOURCES += uefitool_main.cpp \
  ../common/types.cpp \
  ../common/utility.cpp \
  ../common/ffsbuilder.cpp \
+ ../common/ffsops.cpp \
  ../common/hiiparser.cpp \
  ../common/nvrameditor.cpp \
  ../common/ffsparser.cpp \

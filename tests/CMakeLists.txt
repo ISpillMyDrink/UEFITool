@@ -168,6 +168,7 @@ ADD_EXECUTABLE(uefitool_unit_tests unit/unit_main.cpp unit/image_helpers.cpp
                unit/iteminfo_tests.cpp
                unit/hiiparser_tests.cpp
                unit/nvrameditor_tests.cpp
+               unit/ffsbuilder_tests.cpp
                ${COMMON}/compression/intel_split_code_tests.cpp
                ${COMMON}/compression/tiano_tests.cpp
                ${COMMON}/formats/absolute/absolute_agent_tests.cpp

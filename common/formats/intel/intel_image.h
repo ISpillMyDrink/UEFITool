@@ -32,6 +32,14 @@ typedef struct GBE_MAC_ADDRESS_ {
 
 #define GBE_VERSION_OFFSET 10
 
+// Each NVM bank starts with a 128-byte area whose 64 little-endian words sum to GBE_NVM_CHECKSUM
+#define GBE_NVM_BANK_SIZE       0x80
+#define GBE_NVM_CHECKSUM        0xBABA
+#define GBE_NVM_CHECKSUM_OFFSET 0x7E
+#define GBE_NVM_USE_WORD_OFFSET 0x26 // Word 13h of the bank
+#define GBE_NVM_USE_WORD_MASK   0xC000
+#define GBE_NVM_USE_WORD_VALUE  0x8000
+
 typedef struct GBE_VERSION_ {
     union {
         LittleEndianBits<UINT8, 0, 4> id;
@@ -49,5 +57,8 @@ USTATUS parseIntelImage(ParserContext & context, const UByteArray & intelImage, 
 // Adds an ME region, of an Intel image or a file of its own, and parses its layout
 USTATUS parseMeRegion(ParserContext & context, const UByteArray & me, const UINT32 localOffset,
                       const UModelIndex & parent, UModelIndex & index);
+// Adds a region of the subtype given, with the parser that format has, if any
+USTATUS parseIntelRegion(ParserContext & context, const UINT8 subtype, const UByteArray & region,
+                         const UINT32 localOffset, const UModelIndex & parent, UModelIndex & index);
 
 #endif // INTEL_IMAGE_H
