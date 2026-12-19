@@ -52,6 +52,7 @@
 #include "uefi_file.h"
 #include "../ami/ami_nvar.h"
 #include "../../parsercontext.h"
+#include "../lenovo/lenovo_obb_digest.h"
 
 // AMI firmware key file GUID
 extern const UByteArray AMI_FW_KEY_FILE_GUID // 3FEEC852-F14C-4E7F-97FD-4C3A8C5BBECC
@@ -146,6 +147,19 @@ UINT32 getSectionSize(const UByteArray & file, const UINT32 sectionOffset, const
     return sectionHeader2.ExtendedSize;
 }
 
+// Whether the size of the section at an offset is at least its header and at most the rest of the data
+static bool sectionFits(const UByteArray & sections, const UINT32 sectionOffset, const UINT8 ffsVersion)
+{
+    const UINT32 sectionSize = getSectionSize(sections, sectionOffset, ffsVersion);
+    return sectionSize >= sizeof(EFI_COMMON_SECTION_HEADER)
+        && sectionSize <= (UINT32)sections.size() - sectionOffset;
+}
+
+bool startsWithSection(ParserContext & context, const UByteArray & sections, const UModelIndex & index)
+{
+    return sectionFits(sections, 0, parentFfsVersion(context, index));
+}
+
 // Sections are aligned to 4 bytes in their file, and the bytes that align them are 00h whatever the erase
 // polarity. They are kept with the section in front of them, and its info shows unexpected ones
 static void keepAlignmentBytes(ParserContext & context, const UByteArray & sections, const UINT32 sectionOffset,
@@ -200,9 +214,7 @@ USTATUS parseSections(ParserContext & context, const UByteArray & sections, cons
     const bool unaligned = isPhoenixFile(model, index);
     UINT32 sectionOffset = 0;
     while (sectionOffset < fileBodySize) {
-        const UINT32 sectionSize = getSectionSize(sections, sectionOffset, ffsVersion);
-        const bool fits =
-            sectionSize >= sizeof(EFI_COMMON_SECTION_HEADER) && sectionSize <= fileBodySize - sectionOffset;
+        const bool fits = sectionFits(sections, sectionOffset, ffsVersion);
         if (!fits && probe)
             return U_INVALID_SECTION;
         if (!fits) {
@@ -211,11 +223,10 @@ USTATUS parseSections(ParserContext & context, const UByteArray & sections, cons
                 UString(), UString(), UByteArray(), sections.mid(sectionOffset), UByteArray(), Fixed, index);
             context.msgWarning(SectionMessages::NonUefiData, UString("Non-UEFI data found in sections area"),
                                dataIndex);
-            // The opaque part can still hold a volume or an image a vendor put there without a section
-            (void)parseRawArea(context, dataIndex);
             break;
         }
 
+        const UINT32 sectionSize = getSectionSize(sections, sectionOffset, ffsVersion);
         UModelIndex sectionIndex;
         const USTATUS result = parseSectionHeader(context, sections.mid(sectionOffset, sectionSize),
                                                   fileHeaderSize + sectionOffset, index, sectionIndex, probe);
@@ -254,10 +265,8 @@ USTATUS parseSections(ParserContext & context, const UByteArray & sections, cons
         UModelIndex current = index.model()->index(i, 0, index);
         switch (model->type(current)) {
             case Types::Section: parseSectionBody(context, current); break;
-            case Types::Padding:
-                // No parsing required
-                break;
-            default: return U_UNKNOWN_ITEM_TYPE;
+            case Types::Padding: (void)parseRawArea(context, current); break;
+            default:             return U_UNKNOWN_ITEM_TYPE;
         }
     }
     return U_SUCCESS;
@@ -384,9 +393,10 @@ USTATUS parseCompressedSectionHeader(ParserContext & context, const UByteArray &
 
 // A section signed with RSA2048/SHA256 keeps a PKCS#1 v1.5 signature with SHA-256 of all that follows the
 // certificate, made with the key in the certificate and the exponent 65537. Key and signature are big-endian. A
-// section built with room for a signature that was never made keeps erased bytes there
-static void addRsa2048Sha256Signature(const EFI_CERT_BLOCK_RSA2048_SHA256 & certificate,
-                                      const UByteArray & signedData, ItemInfo & info)
+// section built with room for a signature that was never made keeps erased bytes there. Returns the result, or 0
+// without a signature
+static UINT8 addRsa2048Sha256Signature(const EFI_CERT_BLOCK_RSA2048_SHA256 & certificate,
+                                       const UByteArray & signedData, ItemInfo & info)
 {
     const UByteArray signature(reinterpret_cast<const char*>(certificate.Signature),
                                sizeof(certificate.Signature));
@@ -394,26 +404,28 @@ static void addRsa2048Sha256Signature(const EFI_CERT_BLOCK_RSA2048_SHA256 & cert
         || signature == UByteArray(sizeof(certificate.Signature), '\xFF');
     if (erased) {
         info.text("Signature", UString("not set"));
-        return;
+        return 0;
     }
     const UByteArray hashType(reinterpret_cast<const char*>(&certificate.HashType), sizeof(EFI_GUID));
     if (hashType != EFI_HASH_ALGORITHM_SHA256_GUID) {
         info.notVerified("Signature", "its hash isn't SHA-256");
-        return;
+        return IntegrityResults::NotVerified;
     }
     if (signedData.isEmpty()) {
         info.notVerified("Signature", "the section holds no data");
-        return;
+        return IntegrityResults::NotVerified;
     }
     const rsa_signature_check check =
         rsa_check_signature(certificate.PublicKey, sizeof(certificate.PublicKey), RSA2048_SHA256_SECTION_EXPONENT,
                             certificate.Signature, sizeof(certificate.Signature), TCG_SIGNATURE_SCHEME_ID_RSASSA,
                             TCG_HASH_ALGORITHM_ID_SHA256, reinterpret_cast<const UINT8*>(signedData.constData()),
                             (UINT32)signedData.size());
-    if (check == RSA_SIGNATURE_NOT_SUPPORTED)
+    if (check == RSA_SIGNATURE_NOT_SUPPORTED) {
         info.notVerified("Signature", "the key isn't supported");
-    else
-        info.result("Signature", check == RSA_SIGNATURE_VALID);
+        return IntegrityResults::NotVerified;
+    }
+    info.result("Signature", check == RSA_SIGNATURE_VALID);
+    return integrityResultOf(check == RSA_SIGNATURE_VALID);
 }
 
 // What the header of a GUID defined section shows beyond its own fields, where its data starts, and what is
@@ -421,6 +433,7 @@ static void addRsa2048Sha256Signature(const EFI_CERT_BLOCK_RSA2048_SHA256 & cert
 struct GuidedSectionFacts {
     GuidedSectionFacts()
         : dataOffset(0),
+          signature(0),
           signedSection(false),
           noAuthStatus(false),
           noProcessingCompressed(false),
@@ -433,6 +446,7 @@ struct GuidedSectionFacts {
           invalidCompressedSize(false)
     { }
     UINT32 dataOffset;
+    UINT8 signature; // The result for the one in an RSA2048/SHA256 certificate, or 0
     ItemInfo info;
     UString leakedKey;
     bool signedSection;
@@ -512,7 +526,7 @@ static bool checkRsa2048Sha256Section(const UByteArray & section, const UINT32 h
     if (!ByteReader(section).read(headerSize, certificate))
         return true;
     facts.leakedKey = leakedKeyLookup(rsa2048PublicKeyPem(certificate.PublicKey));
-    addRsa2048Sha256Signature(certificate, section.mid(certificateEnd), facts.info);
+    facts.signature = addRsa2048Sha256Signature(certificate, section.mid(certificateEnd), facts.info);
     return true;
 }
 
@@ -677,6 +691,15 @@ USTATUS parseGuidedSectionHeader(ParserContext & context, const UByteArray & sec
     GUIDED_SECTION_RECORD sectionRecord = { };
     sectionRecord.guid = guid;
     model->addRecord(index, sectionRecord);
+    // The signature covers what follows its certificate, and not the header of the section
+    if (facts.signature != 0) {
+        const ItemProtection protection = { IntegrityMechanisms::SectionSignature,
+                                            TCG_HASH_ALGORITHM_ID_SHA256,
+                                            facts.signature,
+                                            { facts.dataOffset, (UINT32)section.size() - facts.dataOffset },
+                                            { headerSize, facts.dataOffset - headerSize } };
+        context.addOwnProtection(index, protection);
+    }
     reportGuidedSection(context, facts, guidDefinedSectionHeader.DataOffset, index);
     return U_SUCCESS;
 }
@@ -844,7 +867,9 @@ USTATUS parseFreeformGuidedSectionBody(ParserContext & context, const UModelInde
     const UByteArray subtypeGuid = model->header(index).right(sizeof(EFI_GUID));
     if (subtypeGuid == AMI_ROM_LAYOUT_SECTION_GUID && parseAmiOlderRomLayout(context, index) == U_SUCCESS)
         return U_SUCCESS;
-    if (subtypeGuid == AMI_CAPSULE_HEADER_SECTION_GUID && parseAmiCapsuleHeader(context, index) == U_SUCCESS)
+    const bool hasCapsuleHeader =
+        subtypeGuid == AMI_CAPSULE_HEADER_SECTION_GUID || subtypeGuid == AMI_HASHED_HEADER_SECTION_GUID;
+    if (hasCapsuleHeader && parseAmiCapsuleHeader(context, index) == U_SUCCESS)
         return U_SUCCESS;
     if (subtypeGuid == SMBIOS_STATIC_DATA_SECTION_GUID && parseSmbiosTable(context, index) == U_SUCCESS)
         return U_SUCCESS;
@@ -1015,7 +1040,7 @@ USTATUS parseGuidedSectionBody(ParserContext & context, const UModelIndex & inde
 
     // Obtain required information from the section's record
     EFI_GUID guid = { 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 } };
-    GUIDED_SECTION_RECORD sectionRecord;
+    GUIDED_SECTION_RECORD sectionRecord = { };
     if (model->record(index, sectionRecord))
         guid = sectionRecord.guid;
     const UByteArray baGuid(reinterpret_cast<const char*>(&guid), sizeof(EFI_GUID));
@@ -1223,6 +1248,8 @@ USTATUS parseRawSectionBody(ParserContext & context, const UModelIndex & index)
     }
     if (isAmiHashFile(parentFileGuid))
         return parseAmiHashFile(context, parentFileGuid, index);
+    if (isLenovoObbDigestFile(parentFileGuid) && parseLenovoObbDigest(context, index) == U_SUCCESS)
+        return U_SUCCESS;
     if (parentFileGuid == PHOENIX_CMOS_MAP_FILE_GUID && parsePhoenixCmosMap(context, index) == U_SUCCESS)
         return U_SUCCESS;
     if (parentFileGuid == INTEL_PPAM_MODULE_FILE_GUID && parseIntelPpamModule(context, index) == U_SUCCESS)

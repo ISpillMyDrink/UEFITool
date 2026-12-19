@@ -31,10 +31,12 @@ SET(COMMON_SOURCES
  formats/amd/amd_microcode.cpp
  formats/amd/amd_psp_directory.cpp
  formats/amd/amd_psp_file.cpp
+ formats/amd/amd_psp_signature.cpp
  formats/ami/ami_capsule_header.cpp
  formats/ami/ami_dmi_store.cpp
  formats/ami/ami_firmware_id.cpp
  formats/ami/ami_hash_file.cpp
+ formats/ami/ami_hashed_rom_layout.cpp
  formats/ami/ami_microcode_table.cpp
  formats/ami/ami_nvar.cpp
  formats/ami/ami_rom_layout.cpp
@@ -42,6 +44,9 @@ SET(COMMON_SOURCES
  formats/apple/apple_sysf.cpp
  formats/asus/asus_backup_store.cpp
  formats/asus/asus_controller_firmware.cpp
+ formats/coreboot/coreboot_archive.cpp
+ formats/coreboot/coreboot_cbfs.cpp
+ formats/coreboot/coreboot_flash_map.cpp
  formats/controllers/controller_firmware.cpp
  formats/controllers/cypress_firmware.cpp
  formats/controllers/ene_firmware.cpp
@@ -61,12 +66,14 @@ SET(COMMON_SOURCES
  formats/dell/dell_record_table.cpp
  formats/dell/dell_signature.cpp
  formats/dell/dell_sist_block.cpp
+ formats/dell/dell_volume_hash_table.cpp
  formats/dell/dell_wlan_firmware.cpp
  formats/fujitsu/fujitsu_packed.cpp
  formats/hp/hp_boot_block.cpp
  formats/hp/hp_controller_firmware.cpp
  formats/hp/hp_copy_table.cpp
  formats/hp/hp_flash_log.cpp
+ formats/hp/hp_hash_table.cpp
  formats/hp/hp_range_table.cpp
  formats/hp/hp_rom_layout.cpp
  formats/hp/hp_signature.cpp
@@ -87,6 +94,7 @@ SET(COMMON_SOURCES
  formats/intel/intel_bios_info.cpp
  formats/intel/intel_boot_guard.cpp
  formats/intel/intel_cpd.cpp
+ formats/intel/intel_cpd_hashes.cpp
  formats/intel/intel_bpdt.cpp
  formats/intel/intel_cse_extension.cpp
  formats/intel/intel_fit.cpp
@@ -112,11 +120,14 @@ SET(COMMON_SOURCES
  formats/lenovo/lenovo_area_table.cpp
  formats/lenovo/lenovo_flash_map.cpp
  formats/lenovo/lenovo_lenv.cpp
+ formats/lenovo/lenovo_obb_digest.cpp
+ formats/lenovo/lenovo_tcpa_block.cpp
  formats/lenovo/lenovo_vpd.cpp
  formats/microsoft/microsoft_region_list.cpp
  formats/microsoft/microsoft_slic.cpp
  formats/misc/fasr_manifest.cpp
  formats/misc/pictures.cpp
+ formats/misc/sounds.cpp
  formats/misc/smbios_table.cpp
  formats/msi/msi_data.cpp
  formats/phoenix/phoenix_cmdb.cpp
@@ -142,6 +153,7 @@ SET(COMMON_SOURCES
  formats/uefi/uefi_package_offsets.cpp
  formats/uefi/uefi_pcd_database.cpp
  formats/uefi/uefi_startup_ap.cpp
+ formats/uefi/uefi_volume_template.cpp
  formats/uefi/uefi_volume.cpp
  formats/uefi/uefi_section.cpp
  formats/uefi/uefi_file.cpp
@@ -185,6 +197,7 @@ SET(COMMON_SOURCES
  third-party/LZMA/SDK/C/CpuArch.c
  third-party/LZMA/SDK/C/LzmaDec.c
  compression/intel_split_code.cpp
+ compression/lz4.cpp
  compression/tiano.cpp
  crypto/sha1.c
  crypto/sha256.c

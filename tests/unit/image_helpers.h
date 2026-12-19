@@ -108,7 +108,8 @@ std::string pe32Section(const UINT32 imageBase, const UINT16 characteristics, co
 std::string peWithSection();
 // A TE image section with the given image base and stripped size, a base relocation directory of the given size,
 // and some code after the header
-std::string teSection(const UINT64 imageBase, const UINT16 strippedSize, const UINT32 relocationsSize);
+std::string teSection(const UINT64 imageBase, const UINT16 strippedSize, const UINT32 relocationsSize,
+                      const UINT32 relocationsAddress = 0);
 // A GUIDed section of LZMA compressed data that needs processing, its data right after its 24-byte header
 std::string lzmaSection(const std::string & compressed);
 // A compressed section with a stream in it that unpacks to this size
@@ -239,6 +240,16 @@ std::vector<PIN_RECORD> pinsOf(const TreeModel & model, const UModelIndex & inde
 size_t countPins(const TreeModel & model, const UModelIndex & index = UModelIndex());
 std::vector<REFERENCE_RECORD> referencesOf(const TreeModel & model, const UModelIndex & index);
 std::vector<INTEGRITY_RECORD> integrityOf(const TreeModel & model, const UModelIndex & index);
+// What the hashes and signatures in an item cover and where they lie themselves, by offsets in the item, such as
+// "SHA-256 hash valid 0h+44h own 44h+20h", one per line
+std::string ownProtections(const TreeModel & model, const UModelIndex & item);
+// Those of one mechanism
+std::vector<INTEGRITY_RECORD> integrityOf(const TreeModel & model, const UModelIndex & index,
+                                          const UINT8 mechanism);
+// Whether the item has one signature block record for each of its signatures, at this offset from its start and of
+// this size, and shows as covered in full with this result
+bool isCoveredBySignature(const TreeModel & model, const UModelIndex & index, const UINT32 blockOffset,
+                          const UINT32 blockSize, const UINT8 result);
 size_t countIntegrity(const TreeModel & model, const UModelIndex & index);
 
 // The item of an entry of the image's FIT, counted as in the table, whose header is entry 0

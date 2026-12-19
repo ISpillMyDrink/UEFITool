@@ -588,6 +588,7 @@ static bool cutsRawArea(const UINT8 type)
         case Types::HpSignaturePage:
         case Types::HpCopyTable:
         case Types::HpFlashLog:
+        case Types::HpHashTable:
         case Types::HpVersionBlock:
         case Types::LenovoVpd:
         case Types::SonyPicture:
@@ -608,6 +609,12 @@ static bool cutsRawArea(const UINT8 type)
         case Types::FdcStore:
         case Types::DellDvarStore:
         case Types::PowerUnitFirmware:
+        case Types::CorebootFlashMap:
+        case Types::CbfsFileSystem:
+        case Types::CorebootArchive:
+        case Types::Sound:
+        case Types::DellVolumeHashTable:
+        case Types::LenovoTcpaBlock:
         case Types::SurfaceRegionList:  return true;
         default:                        return false;
     }
@@ -1059,15 +1066,12 @@ static void bruteForceAddFind(ParserContext & context, BruteForceState & bruteFo
         return;
     }
 
-    // The finds lie in the bytes the normal items do, so the same protected ranges mark them
     for (int row = firstRow; row < model->rowCount(leaf); row++) {
         const UModelIndex index = model->index(row, 0, leaf);
         if (model->type(index) == Types::Padding) {
             bruteForceState.gaps.insert(index.internalPointer());
             continue;
         }
-        for (size_t i = 0; i < context.markedProtectedRanges.size(); i++)
-            context.markProtectedRangeRecursive(index, context.markedProtectedRanges[i]);
         bruteForceRecordFind(context, bruteForceState, index);
         found.push_back(index);
     }

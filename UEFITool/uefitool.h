@@ -142,7 +142,6 @@ private slots:
     void expandItemRecursively();
     void collapseItemRecursively();
 
-    void toggleBootGuardMarking(bool enabled);
     void bruteForceSearch();
     void onDockStateChange();
     void enableDock(QDockWidget* const dock, const bool enable);
@@ -227,7 +226,7 @@ private:
     QString extractDir;
     QFont currentFont;
     const QString version;
-    bool markingEnabled;
+    bool darkMode;
     bool bruteForceRequested;
     bool parsing;
     bool imageEdited;
@@ -261,6 +260,7 @@ private:
     UModelIndex activeHexViewIndex(bool & virtualItem);
     void updateWindowTitle();
     void updateStatusSummary();
+    void placeCoverageColumn();
 
     bool eventFilter(QObject* obj, QEvent* event);
     void dragEnterEvent(QDragEnterEvent* event);

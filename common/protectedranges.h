@@ -48,14 +48,27 @@ UINT8 verifyRange(const ParserContext & context, const PROTECTED_RANGE & range);
 UString rangeText(const char* kind, const PROTECTED_RANGE & range);
 UString rangeMismatchText(const char* kind, const PROTECTED_RANGE & range);
 
-// Records the result on the item with the hash, and marks the items in the range
-void keepRangeResult(ParserContext & context, const UModelIndex & root, const PROTECTED_RANGE & range,
-                     const UINT8 mechanism, const UINT8 result);
+// Records the result on the item with the hash
+void keepRangeResult(ParserContext & context, const PROTECTED_RANGE & range, const UINT8 mechanism,
+                     const UINT8 result);
 
-// Verifies the ranges the parsers found: HP's range tables, the root keys of PFR, the manifests of controllers,
-// the IBB sets of Boot Guard, and the ranges that hash files and the post-IBB entry list
+// Verifies what needs no addresses of the whole image: the range and hash tables of HP, the hashed ROM layouts of
+// AMI, the root keys of PFR, and the manifests of controllers
+void verifyVendorTables(ParserContext & context, const UModelIndex & index);
+// Verifies all ranges the parsers found: those of the vendor tables, the IBB sets of Boot Guard, and the ranges
+// that hash files and the post-IBB entry list
 USTATUS checkProtectedRanges(ParserContext & context, const UModelIndex & index);
 // The same for an image that no volume top file maps, where only ranges that need no address can be found
 void checkUnmappedProtectedRanges(ParserContext & context, const UModelIndex & index);
+
+// Works out from all integrity records how much of each item hashes and signatures cover, and their worst result,
+// where a valid signature wins over what can't be verified. Goes last, when the tree is whole
+void findCoveredItems(TreeModel* model, const UModelIndex & root);
+// Warns about the volumes with executables that nothing covers, if others in the image are covered, and about the
+// places in covered volumes where an executable could be added. The other volumes that have such a place get one
+// message for all of them. Needs the results of findCoveredItems
+void reportUncoveredVolumes(ParserContext & context, const UModelIndex & root);
+// Warns about the volumes that hold executables next to a variable store
+void reportWritableExecutables(ParserContext & context);
 
 #endif // PROTECTEDRANGES_H

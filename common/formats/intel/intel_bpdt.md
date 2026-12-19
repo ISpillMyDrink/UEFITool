@@ -12,7 +12,7 @@ partitions hold a [code partition directory](intel_cpd.md).
 |-----------|---------|----------|
 | `BpdtStore` | | BPDT store, "BPDT partition table", or "BPDT region" for one found in a raw area |
 | `BpdtEntry` | | BPDT entry, named by its type |
-| `BpdtPartition` | | BPDT partition, named by its type, with the name as Text |
+| `BpdtPartition` | | BPDT partition, named by its type; the Text is the instance ID of a PCOD or DCOD partition |
 
 ## Where it is
 
@@ -36,10 +36,10 @@ BPDT partition table      BPDT store
   ROM Boot Extensions     BPDT entry
   PMC                     BPDT entry
 Padding                   Padding         Empty (FFh)
-ROM Boot Extensions       BPDT partition             ROM Boot Extensions
+ROM Boot Extensions       BPDT partition
   CPD partition table     CPD store
   ...
-PMC                       BPDT partition             PMC
+PMC                       BPDT partition
 ```
 
 The info of the table and of an entry:
@@ -116,6 +116,8 @@ BPDT-001 comes from the search in raw areas. A table found there that can't be p
   partition.
 - Partitions are placed in offset order. One that overlaps the table or the partition before it is skipped with a
   message, one that runs past the region's end is cut there, and the gaps between them are paddings.
+- A partition ends with its contents, as [FPT partitions](intel_fpt.md) do. The parts of a split partition keep
+  the sizes in the table, because their contents go on in the other part.
 - The version of the ME is taken from the manifest of the Bring Up partition (FTPR), or of the ROM Boot
   Extensions (RBEP) when there is none.
 - Nested tables stop at the nesting limit.

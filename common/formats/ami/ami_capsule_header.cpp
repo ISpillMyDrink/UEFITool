@@ -28,6 +28,7 @@
 #include "../../utility.h"
 #include "../uefi/uefi_pkcs7.h"
 #include "../uefi/uefi_section.h"
+#include "ami_hashed_rom_layout.h"
 #include "ami_rom_layout.h"
 
 // AMI Aptio signed extended capsule GUID
@@ -41,6 +42,21 @@ extern const UByteArray MSI_FW_CAPSULE_HEADER_FILE_GUID // 414D94AD-998D-47D2-BF
 
 extern const UByteArray AMI_CAPSULE_HEADER_SECTION_GUID // 5A88641B-BBB9-4AA6-80F7-498AE407C31F
     ("\x1B\x64\x88\x5A\xB9\xBB\xA6\x4A\x80\xF7\x49\x8A\xE4\x07\xC3\x1F", 16);
+extern const UByteArray AMI_HASHED_HEADER_SECTION_GUID // 72A45C4B-F348-408F-B913-F7839F247CE2
+    ("\x4B\x5C\xA4\x72\x48\xF3\x8F\x40\xB9\x13\xF7\x83\x9F\x24\x7C\xE2", 16);
+
+std::vector<ItemInfo::BitName> aptioCapsuleFlagNames()
+{
+    const std::vector<ItemInfo::BitName> own = {
+        { APTIO_CAPSULE_FLAG_PSS, "PSS padding" },
+        { APTIO_CAPSULE_FLAG_HEADER_SIGNED, "header signed" },
+        { APTIO_CAPSULE_FLAG_KEY_SIGNED, "root signs modulus only" },
+        { APTIO_CAPSULE_FLAG_HMFT, "hashed ROM layout" },
+    };
+    std::vector<ItemInfo::BitName> names = uefiCapsuleFlagNames();
+    names.insert(names.end(), own.begin(), own.end());
+    return names;
+}
 
 static UString certificateName(const UByteArray & type)
 {
@@ -147,6 +163,21 @@ static rsa_signature_check checkRsa2048(const EFI_CERT_BLOCK_RSA2048_SHA256 & bl
     return pkcs1;
 }
 
+// The ranges the signature covers where the header holds a hashed ROM layout: the layout alone, whose hashes cover
+// the image
+static const char* signedLayout(const UByteArray & header, const APTIO_CAPSULE_HEADER & capsuleHeader,
+                                std::vector<AptioSignedRange> & ranges)
+{
+    const UINT32 offset = capsuleHeader.RomLayoutOffset;
+    const UINT32 size = amiHashedRomLayoutSize(header.mid((int)offset));
+    if (size == 0)
+        return "its header holds a table that isn't known";
+    if (capsuleHeader.CapsuleHeader.Flags & APTIO_CAPSULE_FLAG_HEADER_SIGNED)
+        return "its flags aren't known together";
+    ranges.push_back(signedRange(true, offset, size));
+    return NULL;
+}
+
 // The ranges the signature covers: the areas of the map with the signed attribute in its order, the header up to
 // the certificate's data if the flags say so, and the map with its last entry, whose size is 0
 static const char* signedRanges(const UByteArray & header, const UByteArray & image,
@@ -156,6 +187,8 @@ static const char* signedRanges(const UByteArray & header, const UByteArray & im
     APTIO_CAPSULE_HEADER capsuleHeader;
     if (!reader.read(0, capsuleHeader) || capsuleHeader.RomLayoutOffset == 0)
         return "it has no map of the signed areas";
+    if (capsuleHeader.CapsuleHeader.Flags & APTIO_CAPSULE_FLAG_HMFT)
+        return signedLayout(header, capsuleHeader, ranges);
     UINT64 total = 0;
     UINT32 offset = capsuleHeader.RomLayoutOffset;
     AMI_ROM_AREA area;
@@ -208,7 +241,7 @@ static void setResult(AptioSignature & signature, const bool valid, const bool i
         notVerified(signature, "the image it signs isn't certain");
         return;
     }
-    signature.result = valid ? IntegrityResults::Valid : IntegrityResults::Invalid;
+    signature.result = integrityResultOf(valid);
     signature.info.result("Signature", valid);
 }
 
@@ -237,7 +270,7 @@ static void verifyRoot(const UByteArray & header, const UINT32 flags, AptioSigna
         signature.info.notVerified("Root signature", "the key isn't supported");
         return;
     }
-    signature.rootResult = check == RSA_SIGNATURE_VALID ? IntegrityResults::Valid : IntegrityResults::Invalid;
+    signature.rootResult = integrityResultOf(check == RSA_SIGNATURE_VALID);
     signature.rootRanges.push_back(signedRange(true, offset, size));
     signature.info.result("Root signature", check == RSA_SIGNATURE_VALID);
 }
@@ -313,17 +346,13 @@ AptioSignature verifyAptioSignature(const UByteArray & header, const UByteArray 
     AptioSignature signature;
     const ByteReader reader(header);
     APTIO_CAPSULE_HEADER capsuleHeader;
-    WIN_CERTIFICATE_UEFI_GUID certificate;
+    WIN_CERTIFICATE_UEFI_GUID certificate = { };
     if (!reader.read(0, capsuleHeader) || !reader.read(sizeof(capsuleHeader), certificate)) {
         notVerified(signature, "the header is cut short");
         return signature;
     }
     const UINT32 flags = capsuleHeader.CapsuleHeader.Flags;
     const UByteArray type(reinterpret_cast<const char*>(&certificate.CertType), sizeof(EFI_GUID));
-    if (flags & APTIO_CAPSULE_FLAG_HMFT) {
-        notVerified(signature, "its header holds a table that isn't known");
-        return signature;
-    }
     if (flags & ~APTIO_CAPSULE_KNOWN_FLAGS) {
         notVerified(signature, "its flags aren't known");
         return signature;
@@ -393,10 +422,8 @@ void addAptioSignatureFacts(ParserContext & context, const AptioSignature & sign
     context.securityInfo += ranges.toString() + signature.info.toString() + UString("\n");
 }
 
-// The image a copy signs is the nearest item around it of the image's size. A file of the whole image with more
-// data behind it, as some update files are, holds it at its start
-static UByteArray signedImage(const TreeModel* model, const UModelIndex & index,
-                              const APTIO_CAPSULE_HEADER & header, UModelIndex & image)
+UByteArray aptioHeaderImage(const TreeModel* model, const UModelIndex & index, const APTIO_CAPSULE_HEADER & header,
+                            UModelIndex & image)
 {
     image = UModelIndex();
     if (header.CapsuleHeader.CapsuleImageSize <= header.RomImageOffset)
@@ -432,8 +459,8 @@ USTATUS parseAmiCapsuleHeader(ParserContext & context, const UModelIndex & index
     ItemInfo info;
     info.text("Capsule GUID", guidToUString(header.CapsuleHeader.CapsuleGuid, false));
     info.size("Capsule image size", header.CapsuleHeader.CapsuleImageSize);
-    info.hex("Flags", header.CapsuleHeader.Flags, 8);
-    WIN_CERTIFICATE_UEFI_GUID certificate;
+    info.bitsByMask("Flags", header.CapsuleHeader.Flags, aptioCapsuleFlagNames(), 8);
+    WIN_CERTIFICATE_UEFI_GUID certificate = { };
     const bool hasCertificate = reader.read(sizeof(header), certificate) && certificate.Header.Length != 0;
     const UByteArray certificateType =
         data.mid((int)(sizeof(header) + sizeof(certificate.Header)), sizeof(EFI_GUID));
@@ -448,8 +475,11 @@ USTATUS parseAmiCapsuleHeader(ParserContext & context, const UModelIndex & index
     // The firmware doesn't verify the copy, and genuine images fail with it, so its result is only shown
     AptioSignature signature;
     UModelIndex image;
-    if (isSigned) {
-        const UByteArray imageData = signedImage(model, index, header, image);
+    const bool hasHashes = (header.CapsuleHeader.Flags & APTIO_CAPSULE_FLAG_HMFT) != 0;
+    if (isSigned && hasHashes)
+        signature = verifyAptioSignature(data, UByteArray(), true);
+    else if (isSigned) {
+        const UByteArray imageData = aptioHeaderImage(model, index, header, image);
         // An item of the image's size is the image, the start of a larger file only may be
         const bool imageIsCertain = image.isValid() && (UINT32)imageData.size() == model->fullSize(image);
         if (imageData.isEmpty())
@@ -468,7 +498,9 @@ USTATUS parseAmiCapsuleHeader(ParserContext & context, const UModelIndex & index
         checkKeys(context, reader, headerIndex);
 
     // The map of the areas the signature covers has the layout of AMI's older ROM layout table
-    if (header.RomLayoutOffset != 0)
+    if (hasHashes)
+        parseAmiHashedRomLayout(context, headerIndex);
+    else if (header.RomLayoutOffset != 0)
         parseAmiOlderRomLayout(context, headerIndex);
     return U_SUCCESS;
 }

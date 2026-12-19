@@ -36,6 +36,20 @@
 extern const UByteArray PHOENIX_HASH_FILE_GUID // 389CC6F2-1EA8-467B-AB8A-78E769AE2A15
     ("\xF2\xC6\x9C\x38\xA8\x1E\x7B\x46\xAB\x8A\x78\xE7\x69\xAE\x2A\x15", 16);
 
+// Files can have more room than their table needs, filled with zeros. Behind a table whose file has a short size,
+// zeros are such room when only free space follows them
+static UINT32 unusedRoom(const ByteReader & reader, const UINT64 tableEnd)
+{
+    UINT64 end = tableEnd;
+    UINT8 byte = 0;
+    while (reader.read(end, byte) && byte == 0)
+        end += 1;
+    const UINT64 rest = reader.size() - end;
+    if (rest == 0 || !isFilledWith(reader, end, (UINT32)rest, ERASED_BYTE))
+        return 0;
+    return (UINT32)(end - tableEnd);
+}
+
 // A right size is never taken for a short one: no number of entries makes the tables of the two layouts differ by
 // the header of a file
 UINT32 phoenixHashFileShortBy(const UByteArray & volumeBody, const UINT32 fileOffset, const UINT32 fileSize)
@@ -52,7 +66,10 @@ UINT32 phoenixHashFileShortBy(const UByteArray & volumeBody, const UINT32 fileOf
     if (fileSize != sizeof(header) + count * sizeof(PHOENIX_HASH_FILE_ENTRY_SHA256)
         && fileSize != sizeof(header) + count * sizeof(PHOENIX_HASH_FILE_ENTRY_SHA384))
         return 0;
-    return reader.fits(fileOffset, (UINT64)fileSize + fileHeaderSize) ? fileHeaderSize : 0;
+    const UINT64 wholeSize = (UINT64)fileSize + fileHeaderSize;
+    if (!reader.fits(fileOffset, wholeSize))
+        return 0;
+    return fileHeaderSize + unusedRoom(reader, fileOffset + wholeSize);
 }
 
 struct HashEntry {
@@ -226,8 +243,8 @@ static bool findFlashBase(const TreeModel* model, const UModelIndex & hashFile, 
     return false;
 }
 
-// Some files list a range twice, the second time with the hash of as many blank bytes. The first entry proves such
-// a range, so only one that no entry proves gets a message
+// Some files list a range twice, the second time with the hash of as many blank bytes, made before the data was
+// there. Where the first entry proves the range, the second one says nothing about it and counts for nothing
 void verifyPhoenixHashFile(ParserContext & context, const UModelIndex & root, std::vector<PROTECTED_RANGE> ranges)
 {
     INT64 base = 0;
@@ -247,8 +264,9 @@ void verifyPhoenixHashFile(ParserContext & context, const UModelIndex & root, st
         const UByteArray blank((int)range.Size, (char)ERASED_BYTE);
         const bool isInvalid = result == IntegrityResults::Invalid;
         const bool hasBlankHash = isInvalid && hashOf(range.AlgorithmId, blank) == range.Hash;
-        const bool isProven = hasBlankHash && validRanges.count(place) > 0;
-        if (isInvalid && !isProven) {
+        if (hasBlankHash && validRanges.count(place) > 0)
+            continue;
+        if (isInvalid) {
             UString text = rangeMismatchText("Phoenix", range);
             if (hasBlankHash)
                 text = rangeText("Phoenix", range)
@@ -256,6 +274,6 @@ void verifyPhoenixHashFile(ParserContext & context, const UModelIndex & root, st
             context.msgError(ProtectedRangeMessages::PhoenixHashInvalid, text,
                              context.model->findByBase(range.Offset));
         }
-        keepRangeResult(context, root, range, IntegrityMechanisms::Phoenix, result);
+        keepRangeResult(context, range, IntegrityMechanisms::Phoenix, result);
     }
 }

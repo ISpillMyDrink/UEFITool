@@ -33,6 +33,9 @@
 #include "amd_efs.h"
 #include "amd_image.h"
 #include "amd_psp_file.h"
+#include "amd_psp_signature.h"
+
+static const char UNKNOWN_FILE_NAME[] = "unknown";
 
 // Whether a dword is the cookie of a PSP, BIOS or combo directory table, which image slot headers don't have
 bool isAmdDirectoryCookie(const UINT32 cookie)
@@ -244,7 +247,7 @@ UString pspFileName(const UINT8 type)
         case AMD_FW_ASP_LIBROM_OVERLAY:     fileName = "ASP ROM library overlay firmware"; break;
         case AMD_FW_MPM_CONTEXT:            fileName = "MPM context"; break;
         // Unknown type
-        default: fileName = usprintf("unknown"); break;
+        default: fileName = UNKNOWN_FILE_NAME; break;
     }
 
     return fileName;
@@ -279,7 +282,7 @@ UString biosFileName(const UINT8 type)
         case AMD_BIOS_MP_RAS_TA:      fileName = "MP RAS trusted application"; break;
         case AMD_BIOS_OC_PROFILE:     fileName = "Overclocking sweet spot profile"; break;
         // Unknown type
-        default: fileName = usprintf("unknown"); break;
+        default: fileName = UNKNOWN_FILE_NAME; break;
     }
 
     return fileName;
@@ -662,11 +665,39 @@ static bool parsePspEntryTarget(ParserContext & context, const UByteArray & amdI
     return false;
 }
 
+// Notes where the signature of the BIOS, its key and the BIOS are, which are entries of one directory
+static void collectSignedBios(AMD_SIGNED_BIOS & signedBios, const AMD_BIOS_DIRECTORY_ENTRY & e,
+                              const ByteReader & reader, const UINT32 fileOffset, const UINT32 imageBase)
+{
+    const UINT32 base = imageBase + fileOffset;
+    if (e.Type == AMD_BIOS_SIG && signedBios.signature == 0)
+        signedBios.signature = base;
+    if (e.Type == AMD_BIOS_RTM_PUBKEY && signedBios.key == 0)
+        signedBios.key = base;
+    if (e.Type == AMD_BIOS_BIN && e.ResetImage && signedBios.bios == 0) {
+        signedBios.bios = base;
+        signedBios.biosCompressed = e.Compressed != 0;
+        signedBios.biosSize = e.Size;
+        if (signedBios.biosCompressed)
+            signedBios.biosSize = compressedBiosSize(reader, fileOffset, e.Size);
+    }
+}
+
+static UString nameByContents(const UINT8 type, const UByteArray & file)
+{
+    if (type == AMD_BIOS_TYPE_99 && isVideoBios(file))
+        return UString("Video BIOS");
+    if (isPspKey(file))
+        return UString("PSP public key");
+    return UString(UNKNOWN_FILE_NAME);
+}
+
 USTATUS pspParseBIOSEntries(ParserContext & context, const UByteArray & amdImage, const UINT32 offset,
                             const UINT32 headerSize, const UINT32 numEntries, const UModelIndex & parent,
-                            const bool probe)
+                            const UModelIndex & firstTable, const bool probe)
 {
     TreeModel* model = context.model;
+    AMD_SIGNED_BIOS signedBios = { };
     // Entries are located in the address mode of their directory
     const ByteReader reader(amdImage);
     AMD_PSPBIOS_COMMON_HEADER dirHeader;
@@ -684,11 +715,11 @@ USTATUS pspParseBIOSEntries(ParserContext & context, const UByteArray & amdImage
         UString fileName = biosFileName(e.Type);
         const UINT32 fileOffset = pspFileOffset(context, amdImage, offset, context.imageState.amd.slotBase,
                                                 dirMode, e.Size, e.AddressMode);
-        // Type 99h has no known name, so an entry of it is named after its file when that is a video BIOS
-        if (e.Type == AMD_BIOS_TYPE_99
-            && fileOffset != UINT32_MAX
-            && isVideoBios(amdImage.mid(fileOffset, e.Size)))
-            fileName = "Video BIOS";
+        if (!probe && fileOffset != UINT32_MAX)
+            collectSignedBios(signedBios, e, reader, fileOffset, model->base(parent) - offset);
+        // A type without a known name is named after its file, when that tells what it is
+        if (fileName == UNKNOWN_FILE_NAME && fileOffset != UINT32_MAX)
+            fileName = nameByContents(e.Type, amdImage.mid(fileOffset, e.Size));
         // Add BIOS table entry image tree item
         UModelIndex entryIndex;
         if (!probe)
@@ -717,6 +748,12 @@ USTATUS pspParseBIOSEntries(ParserContext & context, const UByteArray & amdImage
             model->setName(entryIndex, model->name(entryIndex) + nameTail);
     }
 
+    if (signedBios.signature != 0 && signedBios.key != 0 && signedBios.bios != 0) {
+        if (firstTable.isValid())
+            signedBios.tables.push_back(firstTable);
+        signedBios.tables.push_back(parent);
+        context.imageState.amd.signedBioses.push_back(signedBios);
+    }
     return U_SUCCESS;
 }
 
@@ -972,7 +1009,7 @@ USTATUS pspParseDirectory(ParserContext & context, const UByteArray & amdImage, 
     tableSize = (UINT32)tableSize64;
 
     // Validate table checksum ASAP
-    AMD_COMMON_HEADER commonHeader;
+    AMD_COMMON_HEADER commonHeader = { };
     (void)reader.read(offset, commonHeader);
     const UINT32 checksum = commonHeader.Checksum;
     const UINT32 checksumOffset =
@@ -1068,13 +1105,19 @@ USTATUS pspParseDirectory(ParserContext & context, const UByteArray & amdImage, 
     if (probe && !context.imageState.amd.probedDirectories.insert(offset).second)
         return U_SUCCESS;
 
+    // The entry that leads to a level 2 directory is in the table of the level 1 directory
+    UModelIndex firstTable;
+    if (model->type(parent) == Types::DirectoryTableEntry && model->subtype(parent) == Subtypes::BIOSDirectory)
+        firstTable = model->parent(parent);
+
     context.imageState.amd.directoryDepth++;
     switch (type) {
         case Subtypes::PSPDirectory:
             result = pspParsePSPEntries(context, amdImage, offset, headerSize, numEntries, tableIndex, probe);
             break;
         case Subtypes::BIOSDirectory:
-            result = pspParseBIOSEntries(context, amdImage, offset, headerSize, numEntries, tableIndex, probe);
+            result = pspParseBIOSEntries(context, amdImage, offset, headerSize, numEntries, tableIndex, firstTable,
+                                         probe);
             break;
         case Subtypes::ComboDirectory:
             result = pspParseComboEntries(context, amdImage, offset, headerSize, numEntries, tableIndex, probe);

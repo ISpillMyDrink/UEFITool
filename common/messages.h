@@ -93,7 +93,8 @@ enum MessageFormat {
     Picture = 56 * MESSAGES_PER_FORMAT,
     Absolute = 57 * MESSAGES_PER_FORMAT,
     Ppam = 58 * MESSAGES_PER_FORMAT,
-    VendorUpdate = 59 * MESSAGES_PER_FORMAT,
+    Cbfs = 59 * MESSAGES_PER_FORMAT,
+    VendorUpdate = 60 * MESSAGES_PER_FORMAT,
 };
 }
 
@@ -112,6 +113,10 @@ enum ImageMessage {
     ZeroSizeItem = MessageFormats::Image + 6,
     TooManyRecords = MessageFormats::Image + 7,
     HashInDecompressedData = MessageFormats::Image + 8,
+    VolumeNotCovered = MessageFormats::Image + 9,
+    UncoveredRoomForFile = MessageFormats::Image + 10,
+    ExecutablesNextToVariables = MessageFormats::Image + 11,
+    OtherVolumesNotCovered = MessageFormats::Image + 12,
 };
 }
 
@@ -124,6 +129,7 @@ enum RawAreaMessage {
     AmdMicrocodeFailed = MessageFormats::RawArea + 4,
     BpdtStoreFailed = MessageFormats::RawArea + 5,
     TooMuchPackedData = MessageFormats::RawArea + 7,
+    TooMuchUnpackedData = MessageFormats::RawArea + 8,
 };
 }
 
@@ -195,6 +201,8 @@ enum ProtectedRangeMessage {
     MicrosoftHashInvalid = MessageFormats::ProtectedRange + 15,
     InsydeHashInvalid = MessageFormats::ProtectedRange + 16,
     WithoutVolumeTopFile = MessageFormats::ProtectedRange + 17,
+    BsisAlgorithmUnknown = MessageFormats::ProtectedRange + 18,
+    BsisHashInvalid = MessageFormats::ProtectedRange + 19,
 };
 }
 
@@ -341,6 +349,10 @@ enum CpdMessage {
     ModuleHashInvalid = MessageFormats::Cpd + 20,
     ExtensionHashTooBig = MessageFormats::Cpd + 21,
     ExtensionTypeUnknown = MessageFormats::Cpd + 22,
+    MetadataHashInvalid = MessageFormats::Cpd + 23,
+    StoredModuleHashInvalid = MessageFormats::Cpd + 24,
+    BootPolicyHashInvalid = MessageFormats::Cpd + 25,
+    DefaultFilesHashInvalid = MessageFormats::Cpd + 26,
 };
 }
 
@@ -406,6 +418,9 @@ enum PspMessage {
     FileWithoutSize = MessageFormats::Psp + 33,
     FileUnpackFailed = MessageFormats::Psp + 34,
     DirectoryNotListed = MessageFormats::Psp + 35,
+    FileSignatureInvalid = MessageFormats::Psp + 36,
+    KeySignatureInvalid = MessageFormats::Psp + 37,
+    BiosSignatureInvalid = MessageFormats::Psp + 38,
 };
 }
 
@@ -416,6 +431,7 @@ enum AmiMessage {
     HashFileUnknown = MessageFormats::Ami + 2,
     CapsuleSigningKeyLeaked = MessageFormats::Ami + 3,
     CapsuleRootKeyLeaked = MessageFormats::Ami + 4,
+    HashedAreaChanged = MessageFormats::Ami + 5,
 };
 }
 
@@ -445,6 +461,7 @@ enum DellMessage {
     MeRangeHashInvalid = MessageFormats::Dell + 2,
     RangeHashInvalid = MessageFormats::Dell + 3,
     WlanFirmwareUnpackFailed = MessageFormats::Dell + 4,
+    VolumeHashesMatchNothing = MessageFormats::Dell + 5,
 };
 }
 
@@ -458,6 +475,7 @@ enum HpMessage {
     SignaturePageHashUnknown = MessageFormats::Hp + 5,
     BootBlockSignatureInvalid = MessageFormats::Hp + 6,
     VersionBlockChecksumInvalid = MessageFormats::Hp + 7,
+    HashTableHashInvalid = MessageFormats::Hp + 8,
 };
 }
 

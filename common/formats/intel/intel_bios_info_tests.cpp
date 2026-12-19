@@ -187,7 +187,8 @@ TEST_CASE("The brute-force search doesn't find the executable a BIOS info table 
 TEST_CASE("Data that only looks like a BIOS info table leaves the executable whole")
 {
     const std::string entry = biosInfoEntry(INTEL_FIT_TYPE_BIOS_STARTUP_MODULE, 0, 0x10000, 0xFFFF0000);
-    const std::string good = biosInfoTable(std::vector<std::string>(2, entry));
+    const std::vector<std::string> entries(2, entry);
+    const std::string good = biosInfoTable(entries);
     std::string reserved = good, none = good, tooMany = good;
     put(reserved, 0x0C, 1, 4);
     put(none, 0x08, 0, 4);

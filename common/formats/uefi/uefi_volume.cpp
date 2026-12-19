@@ -188,8 +188,8 @@ static UINT8 volumeSubtype(const UByteArray & volume, const EFI_FIRMWARE_VOLUME_
     return Subtypes::UnknownVolume;
 }
 
-// The size of the first block map entry's blocks times their number should be that of the volume. When it isn't,
-// the field that the volume's size can be divided by is the one shown as right
+// In a block map of one run, the number of blocks times their length should be the size of the volume. When it
+// isn't, the field that the volume's size can be divided by is the one shown as right
 static void addBlockMapInfo(const EFI_FV_BLOCK_MAP_ENTRY & entry, const UINT32 volumeSize, ItemInfo & info)
 {
     UString numBlocks = usprintf("%Xh (%u)", entry.NumBlocks, entry.NumBlocks);
@@ -216,6 +216,72 @@ static void addBlockMapInfo(const EFI_FV_BLOCK_MAP_ENTRY & entry, const UINT32 v
     }
     info.text("Number of blocks", numBlocks);
     info.text("Length", length);
+}
+
+// The runs of a block map, up to one without blocks, which ends it, or to the end of the header
+static std::vector<EFI_FV_BLOCK_MAP_ENTRY> readBlockMap(const ByteReader & reader, const UINT16 headerLength)
+{
+    std::vector<EFI_FV_BLOCK_MAP_ENTRY> runs;
+    EFI_FV_BLOCK_MAP_ENTRY run;
+    UINT32 offset = sizeof(EFI_FIRMWARE_VOLUME_HEADER);
+    while (offset + sizeof(run) <= headerLength && reader.read(offset, run)) {
+        if (run.NumBlocks == 0 || run.Length == 0)
+            break;
+        runs.push_back(run);
+        offset += sizeof(run);
+    }
+    return runs;
+}
+
+// A volume on blocks of different sizes has a run for each, whose sizes add up to that of the volume
+static void addBlockMapRuns(const std::vector<EFI_FV_BLOCK_MAP_ENTRY> & runs, const UINT32 volumeSize,
+                            ItemInfo & info)
+{
+    std::vector<UString> rows;
+    UINT64 blocksSize = 0;
+    for (size_t i = 0; i < runs.size(); i++) {
+        const UINT32 blocks = runs[i].NumBlocks;
+        const UINT32 length = runs[i].Length;
+        blocksSize += (UINT64)blocks * length;
+        if (i < MAX_SHOWN_BLOCK_MAP_RUNS)
+            rows.push_back(usprintf("%Xh (%u) blocks of %Xh (%u)", blocks, blocks, length, length));
+    }
+    if (runs.size() > MAX_SHOWN_BLOCK_MAP_RUNS)
+        rows.push_back(usprintf("and %u more", (UINT32)(runs.size() - MAX_SHOWN_BLOCK_MAP_RUNS)));
+    info.rows("Block map", rows);
+    info.checksum("Block map size", blocksSize, volumeSize, 0);
+}
+
+UINT16 volumeHeaderChecksum(const UByteArray & volume, const EFI_FIRMWARE_VOLUME_HEADER & volumeHeader)
+{
+    UByteArray header = volume.left(volumeHeader.HeaderLength);
+    reinterpret_cast<EFI_FIRMWARE_VOLUME_HEADER*>(header.data())->Checksum = 0;
+    return calculateChecksum16(reinterpret_cast<const UINT16*>(header.constData()), volumeHeader.HeaderLength);
+}
+
+void addVolumeHeaderInfo(const UByteArray & volume, const EFI_FIRMWARE_VOLUME_HEADER & volumeHeader,
+                         const UINT32 volumeSize, ItemInfo & info)
+{
+    const UINT32 zeroVector = offsetof(EFI_FIRMWARE_VOLUME_HEADER, ZeroVector);
+    const UINT32 vectorRow = sizeof(volumeHeader.ZeroVector) / 2;
+    std::vector<UString> zeroVectorRows;
+    zeroVectorRows.push_back(spacedHexBytes(volume.mid(zeroVector, vectorRow)));
+    zeroVectorRows.push_back(spacedHexBytes(volume.mid(zeroVector + vectorRow, vectorRow)));
+    info.rows("Zero vector", zeroVectorRows);
+    info.text("File system GUID", guidToUString(volumeHeader.FileSystemGuid, false));
+    info.number("Revision", volumeHeader.Revision);
+    info.hex("Attributes", volumeHeader.Attributes, 8);
+    info.number("Erase polarity", (volumeHeader.Attributes & EFI_FVB_ERASE_POLARITY) != 0);
+    info.checksum("Checksum", volumeHeader.Checksum, volumeHeaderChecksum(volume, volumeHeader), 4);
+    const ByteReader reader(volume);
+    const std::vector<EFI_FV_BLOCK_MAP_ENTRY> runs = readBlockMap(reader, volumeHeader.HeaderLength);
+    if (runs.size() > 1) {
+        addBlockMapRuns(runs, volumeSize, info);
+        return;
+    }
+    EFI_FV_BLOCK_MAP_ENTRY entry = { };
+    (void)reader.read(sizeof(EFI_FIRMWARE_VOLUME_HEADER), entry);
+    addBlockMapInfo(entry, volumeSize, info);
 }
 
 // What is wrong with the header of a volume, in the order of its messages
@@ -278,11 +344,12 @@ USTATUS parseVolumeHeader(ParserContext & context, const UByteArray & volume, co
         return U_INVALID_VOLUME;
     }
     const bool hasExtendedHeader = volumeHeader.Revision > 1 && volumeHeader.ExtHeaderOffset;
-    EFI_FIRMWARE_VOLUME_EXT_HEADER extendedHeader;
+    EFI_FIRMWARE_VOLUME_EXT_HEADER extendedHeader = { };
     const bool extendedHeaderFits = !hasExtendedHeader
         || ((UINT32)ALIGN8(volumeHeader.ExtHeaderOffset + sizeof(EFI_FIRMWARE_VOLUME_EXT_HEADER))
                 <= (UINT32)volume.size()
-            && reader.read(volumeHeader.ExtHeaderOffset, extendedHeader));
+            && reader.read(volumeHeader.ExtHeaderOffset, extendedHeader)
+            && reader.fits(volumeHeader.ExtHeaderOffset, extendedHeader.ExtHeaderSize));
     if (!extendedHeaderFits) {
         context.msgError(VolumeMessages::ExtendedHeaderTooBig,
                          UString("Extended volume header overlaps the end of data"));
@@ -316,7 +383,10 @@ USTATUS parseVolumeHeader(ParserContext & context, const UByteArray & volume, co
 
     // The alignment of revision 1 volumes isn't checked, as their alignment bits are seldom set right. Revision 2
     // volumes in compressed data are copied into memory before use, and whatever unpacks them is unlikely to
-    // misalign them, so their alignment isn't checked either
+    // misalign them, so their alignment isn't checked either. A weakly aligned volume can lie anywhere: it keeps
+    // its files aligned only at the address it was linked for
+    const bool isWeakAligned =
+        volumeHeader.Revision > 1 && (volumeHeader.Attributes & EFI_FVB2_WEAK_ALIGNMENT) != 0;
     VolumeHeaderFacts facts;
     UINT32 alignment = VOLUME_DEFAULT_ALIGNMENT;
     if (volumeHeader.Revision == 1) {
@@ -326,6 +396,7 @@ USTATUS parseVolumeHeader(ParserContext & context, const UByteArray & volume, co
     else if (volumeHeader.Revision == 2) {
         alignment = (UINT32)(1UL << ((volumeHeader.Attributes & EFI_FVB2_ALIGNMENT) >> 16));
         facts.unaligned = subtype != Subtypes::UnknownVolume
+            && !isWeakAligned
             && !model->compressed(parent)
             && ((model->base(parent) + localOffset - context.imageState.imageBase) % alignment) != 0;
     }
@@ -348,25 +419,10 @@ USTATUS parseVolumeHeader(ParserContext & context, const UByteArray & volume, co
         hasAppleCrc32 = crc == appleCrc32;
     }
 
-    UByteArray tempHeader = volume.left(volumeHeader.HeaderLength);
-    reinterpret_cast<EFI_FIRMWARE_VOLUME_HEADER*>(tempHeader.data())->Checksum = 0;
-    const UINT16 calculated =
-        calculateChecksum16(reinterpret_cast<const UINT16*>(tempHeader.constData()), volumeHeader.HeaderLength);
-    facts.invalidChecksum = volumeHeader.Checksum != calculated;
-
-    const UINT32 vectorRow = sizeof(volumeHeader.ZeroVector) / 2;
-    std::vector<UString> zeroVectorRows;
-    zeroVectorRows.push_back(spacedHexBytes(volume.mid(zeroVector, vectorRow)));
-    zeroVectorRows.push_back(spacedHexBytes(volume.mid(zeroVector + vectorRow, vectorRow)));
+    facts.invalidChecksum = volumeHeader.Checksum != volumeHeaderChecksum(volume, volumeHeader);
     const bool erasePolarity = (volumeHeader.Attributes & EFI_FVB_ERASE_POLARITY) != 0;
     ItemInfo info;
-    info.rows("Zero vector", zeroVectorRows);
-    info.text("File system GUID", guidToUString(volumeHeader.FileSystemGuid, false));
-    info.number("Revision", volumeHeader.Revision);
-    info.hex("Attributes", volumeHeader.Attributes, 8);
-    info.number("Erase polarity", erasePolarity);
-    info.checksum("Checksum", volumeHeader.Checksum, calculated, 4);
-    addBlockMapInfo(entry, volumeSize, info);
+    addVolumeHeaderInfo(volume, volumeHeader, volumeSize, info);
 
     // The extended header names the volume, and its entries can name and sign it
     UString name = guidToUString(volumeHeader.FileSystemGuid);
@@ -402,7 +458,7 @@ USTATUS parseVolumeHeader(ParserContext & context, const UByteArray & volume, co
     volumeRecord.revision = volumeHeader.Revision;
     volumeRecord.hasAppleCrc32 = hasAppleCrc32;
     volumeRecord.usedSpace = usedSpace;
-    volumeRecord.isWeakAligned = volumeHeader.Revision > 1 && (volumeHeader.Attributes & EFI_FVB2_WEAK_ALIGNMENT);
+    volumeRecord.isWeakAligned = isWeakAligned;
     model->addRecord(index, volumeRecord);
     addVolumeSignatureRecord(context, index, entries, signedOffset, volumeSize);
     reportVolumeHeader(context, volumeHeader, facts, entries, index);
@@ -537,7 +593,7 @@ static USTATUS parseVolumeRest(ParserContext & context, const VolumeBody & volum
 }
 
 // Parses the header of the file at the offset, whose size can be wrong in two known ways: a Phoenix hash file can
-// state the size of its table, and a file with an encrypted volume the size of what stands before it
+// state only the size of its table, and a file with an encrypted volume the size of what stands before it
 static USTATUS parseVolumeFile(ParserContext & context, const VolumeBody & volume, const UINT32 offset,
                                UINT32 & fileSize, UModelIndex & fileIndex)
 {
@@ -553,9 +609,9 @@ static USTATUS parseVolumeFile(ParserContext & context, const VolumeBody & volum
     if (!volume.probe && shortBy > 0) {
         const UModelIndex messageIndex = fileIndex.isValid() ? fileIndex : volume.index;
         context.msgWarning(PhoenixMessages::HashFileSizeDiffers,
-                           usprintf("Phoenix protected ranges hash file states the size of its table, %Xh, as its "
-                                    "own, which is %Xh",
-                                    fileSize - shortBy, fileSize),
+                           usprintf("Phoenix protected ranges hash file has %Xh bytes, but its header states only "
+                                    "the size of its table, %Xh",
+                                    fileSize, fileSize - shortBy),
                            messageIndex);
     }
     if (result == U_SUCCESS)
@@ -572,12 +628,13 @@ static USTATUS parseVolumeFile(ParserContext & context, const VolumeBody & volum
     return U_SUCCESS;
 }
 
-// Reports a file once if an earlier file that isn't a pad file has its GUID, and keeps the GUIDs the pad files
-// use, as a pad file written anew must take its volume's one. The GUIDs seen so far are kept in a set, as
-// comparing every pair of files is quadratic, and a volume can hold thousands of small files
-static void checkFileGuids(ParserContext & context, const UModelIndex & index, const bool probe)
+// Reports a valid file once if an earlier valid one that isn't a pad file has its GUID, and keeps the GUIDs the
+// pad files use, as a pad file written anew must take its volume's one. The GUIDs seen so far are kept in a set,
+// as comparing every pair of files is quadratic, and a volume can hold thousands of small files
+static void checkFileGuids(ParserContext & context, const VolumeBody & volume)
 {
     TreeModel* model = context.model;
+    const UModelIndex & index = volume.index;
     std::set<EFI_GUID, OperatorLessForGuids> seenGuids;
     std::map<EFI_GUID, UINT32, OperatorLessForGuids> padFileGuidCounts;
     std::vector<EFI_GUID> padFileGuids; // in the order each first appears
@@ -586,15 +643,18 @@ static void checkFileGuids(ParserContext & context, const UModelIndex & index, c
         if (model->type(current) != Types::File)
             continue;
         const UByteArray fileHeader = model->header(current);
-        EFI_GUID guid;
-        if (!ByteReader(fileHeader).read(0, guid))
+        EFI_FFS_FILE_HEADER header;
+        if (!ByteReader(fileHeader).read(0, header))
             continue;
-        if (seenGuids.count(guid) > 0)
+        const EFI_GUID guid = header.Name;
+        const bool valid = isValidFileState(header.State, volume.emptyByte);
+        if (valid && seenGuids.count(guid) > 0)
             context.msgWarning(FileMessages::DuplicateGuid,
                                UString("File with duplicate GUID ") + guidToUString(guid), current);
         // Pad files usually share one GUID, so they are checked against earlier files, but not remembered
         if (model->subtype(current) != EFI_FV_FILETYPE_PAD) {
-            seenGuids.insert(guid);
+            if (valid)
+                seenGuids.insert(guid);
             continue;
         }
         UINT32 & count = padFileGuidCounts[guid];
@@ -603,7 +663,7 @@ static void checkFileGuids(ParserContext & context, const UModelIndex & index, c
         count++;
     }
 
-    for (size_t i = 0; i < padFileGuids.size() && !probe; i++) {
+    for (size_t i = 0; i < padFileGuids.size() && !volume.probe; i++) {
         PAD_FILE_GUID_RECORD padFileGuidRecord = { };
         padFileGuidRecord.guid = padFileGuids[i];
         padFileGuidRecord.count = padFileGuidCounts[padFileGuids[i]];
@@ -693,7 +753,7 @@ USTATUS parseVolumeBody(ParserContext & context, const UModelIndex & index, cons
         fileOffset = ALIGN8(fileOffset);
     }
 
-    checkFileGuids(context, index, probe);
+    checkFileGuids(context, volume);
     for (int i = 0; i < model->rowCount(index); i++) {
         const UModelIndex current = index.model()->index(i, 0, index);
         switch (model->type(current)) {

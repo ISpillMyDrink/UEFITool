@@ -82,6 +82,7 @@ The GUI shows the level and the number, and a double click leads to the item.
 | PIC | Pictures | [pictures.md](formats/misc/pictures.md) |
 | ABS | Absolute's packed agent | [absolute_agent.md](formats/absolute/absolute_agent.md) |
 | PPAM | Intel PPAM modules and their manifests | [intel_ppam.md](formats/intel/intel_ppam.md) |
+| CBFS | CBFS, the file system of coreboot images | [coreboot_cbfs.md](formats/coreboot/coreboot_cbfs.md) |
 | CTRL | Firmware of controllers | below |
 | MCHP | Manifests of Microchip controllers | [microchip_manifest.md](formats/controllers/microchip_manifest.md) |
 
@@ -97,6 +98,26 @@ The GUI shows the level and the number, and a double click leads to the item.
 | IMG-006 | warning | Tree item of zero size |
 | IMG-007 | warning | Too many records for one item, the rest are left out and the item stays where it is |
 | IMG-008 | info | The ... hash is held in decompressed data, the bytes it covers are not recorded |
+| IMG-009 | warning | Volume with ... executables is not covered by any known hash or signature |
+| IMG-010 | warning | Volume has room for another executable at base ...h, ...h bytes not covered by any known hash or signature |
+| IMG-011 | warning | Volume with ... executables also holds a variable store, so it stays writable |
+| IMG-012 | warning | Volumes without executables that no known hash or signature covers: ..., the first at base ...h |
+
+IMG-009 comes only for images that have hashes or signatures over other volumes with executables. It counts the
+executables that the firmware runs itself, and leaves out copies of covered volumes. A check that UEFITool doesn't know can
+still cover the volume.
+
+IMG-010 is about the other volumes, those with covered executables. The firmware finds the files of a volume by their
+headers, one behind the other, up to the free space. So a file can be added where it looks for a header, if nothing covers the
+bytes there. The message names the first such place of a volume that has room for a small executable. Other free space is
+safe, because the firmware never looks there.
+
+IMG-011 doesn't depend on hashes. The firmware changes variables while it runs, so the flash around their store can't be
+locked, and neither can the executables next to it.
+
+IMG-012 comes once for an image with covered executables. It counts the volumes that hold only data or nothing, but have
+room for an executable at a place as IMG-010 describes. Whether the firmware looks for files to run in such a volume can't
+be told from the image.
 
 ## RAW: data found by searching raw areas
 
@@ -108,6 +129,7 @@ The GUI shows the level and the number, and a double click leads to the item.
 | RAW-004 | error | AMD microcode header parsing failed with error ... |  |
 | RAW-005 | error | BPDT store parsing failed with error ... |  |
 | RAW-007 | warning | Too many blocks of packed vendor data, the rest isn't searched |  |
+| RAW-008 | warning | Packed data unpacks to too much, the rest isn't searched |  |
 
 ## BRUTE: the brute-force search
 
@@ -176,6 +198,8 @@ The GUI shows the level and the number, and a double click leads to the item.
 | RANGE-015 | error | Microsoft PMDA protected range [...:...] hash mismatch, opened image may refuse to boot |  |
 | RANGE-016 | error | Insyde protected range [...:...] hash mismatch, opened image may refuse to boot |  |
 | RANGE-017 | warning | Protected ranges given by address (...) can't be verified, as no volume top file maps the image |  |
+| RANGE-018 | warning | Boot Guard BSIS protected range [...:...] uses unknown hash algorithm ... |  |
+| RANGE-019 | error | Boot Guard BSIS protected range [...:...] hash mismatch, opened image may refuse to boot |  |
 
 ## ADDR: addresses of the image and the copies of volumes
 
@@ -257,6 +281,9 @@ The GUI shows the level and the number, and a double click leads to the item.
 | PSP-033 | info | Skipping ... directory regular file with no size: ... |  |
 | PSP-034 | error | Decompression failed with error: ... | file of a directory |
 | PSP-035 | info | ... at offset ..., which no other table names |  |
+| PSP-036 | error | Signature of the PSP file is invalid | the file was changed, or signed with another key of the same ID |
+| PSP-037 | error | Signature of the PSP key is invalid | the key was changed, so nothing vouches for what it signs |
+| PSP-038 | error | Signature of the BIOS is invalid | the BIOS binary or a BIOS directory was changed |
 
 ## AMI: AMI's keys and hash files
 
@@ -266,6 +293,7 @@ The GUI shows the level and the number, and a double click leads to the item.
 | AMI-002 | error | Unknown or corrupted AMI protected ranges hash file |
 | AMI-003 | warning | Aptio capsule header copy is signed with a leaked key (...), anyone can sign a modified image |
 | AMI-004 | warning | Aptio capsule header copy holds a leaked root key (...), anyone can sign capsules for firmware that trusts it |
+| AMI-005 | warning | AMI hashed ROM layout has the hash of other data for the area at ... |
 
 ## INS: Insyde's smaller formats
 
@@ -278,7 +306,7 @@ The GUI shows the level and the number, and a double click leads to the item.
 
 | Number | Level | Message |
 |---|---|---|
-| PHX-001 | warning | Phoenix protected ranges hash file states the size of its table, ..., as its own, which is ... |
+| PHX-001 | warning | Phoenix protected ranges hash file has ... bytes, but its header states only the size of its table, ... |
 | PHX-002 | error | Unknown or corrupted Phoenix protected ranges hash file |
 | PHX-003 | warning | Phoenix protected ranges hash file entries fit ... layout, no hash is checked |
 | PHX-004 | error | Phoenix SCT flash map in variable data can't be parsed: ... |
@@ -292,6 +320,7 @@ The GUI shows the level and the number, and a double click leads to the item.
 | DELL-002 | warning | ME range at flash offset ... in the Dell hash table has an invalid hash |
 | DELL-003 | error | Range at flash offset ... in the Dell hash table has an invalid hash |
 | DELL-004 | error | Dell WLAN firmware can't be unpacked to the size its header gives |
+| DELL-005 | warning | Dell volume hash table has the hashes of a volume that isn't there |
 
 ## HP: HP tables, signatures and the backup of the boot block
 
@@ -304,6 +333,7 @@ The GUI shows the level and the number, and a double click leads to the item.
 | HP-005 | error | No volume has the hash that the HP $FVMNSIG page signs |
 | HP-006 | error | Signature of the HP boot block ... is invalid |
 | HP-007 | error | Checksum of the HP version block is invalid |
+| HP-008 | error | HP flash hash table has an invalid hash of the range at ... |
 
 ## CTRL: firmware of controllers
 

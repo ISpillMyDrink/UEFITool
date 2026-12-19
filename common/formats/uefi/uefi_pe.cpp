@@ -67,10 +67,19 @@ static bool isScrambledPeImage(const UByteArray & body)
     return peHeader.Signature == EFI_IMAGE_PE_SIGNATURE;
 }
 
-// The file an image section belongs to says whether it is SEC code, and only x86 SEC code needs a VTF
+// The file an image section belongs to says whether it is SEC code, and only x86 SEC code needs a VTF. Coreboot
+// images start from a boot block, and the SEC code in their files is that of an FSP
+// Whether an image runs in the firmware. Firmware also carries programs that it hands to an operating system
+static bool isEfiSubsystem(const UINT16 subsystem)
+{
+    return subsystem >= EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION && subsystem <= EFI_IMAGE_SUBSYSTEM_SAL_RUNTIME_DRIVER;
+}
+
 static void noteSecCoreMachine(ParserContext & context, const UModelIndex & index, const UINT16 machine)
 {
     if (machine != EFI_IMAGE_FILE_MACHINE_I386 && machine != EFI_IMAGE_FILE_MACHINE_AMD64)
+        return;
+    if (context.model->findParentOfType(index, Types::CbfsFile).isValid())
         return;
     const UModelIndex file = context.model->findParentOfType(index, Types::File);
     if (file.isValid() && context.model->subtype(file) == EFI_FV_FILETYPE_SECURITY_CORE)
@@ -532,6 +541,8 @@ USTATUS parsePeImageSectionBody(ParserContext & context, const UModelIndex & ind
                  buildPathOfPe(reader, optionalHeaderOffset + imageFileHeader.SizeOfOptionalHeader,
                                imageFileHeader.NumberOfSections, optional.debug));
 
+    if (knownLayout && isEfiSubsystem(optional.subsystem))
+        context.verifyLater(ItemLists::EfiExecutables, index);
     // In a scrambled image the relocations don't apply to the bytes it has
     if (!scrambled && knownLayout)
         addPeRecords(context, index, imageFileHeader.Characteristics, optional);
@@ -575,9 +586,14 @@ USTATUS parseTeImageSectionBody(ParserContext & context, const UModelIndex & ind
     }
 
     noteSecCoreMachine(context, index, teHeader.Machine);
+    // The header has no flag for stripped relocations. An image without any to apply keeps the address of their
+    // directory, with a size of 0, and one that lost them has neither
+    const EFI_IMAGE_DATA_DIRECTORY relocations = teHeader.DataDirectory[EFI_IMAGE_TE_DIRECTORY_ENTRY_BASERELOC];
     IMAGE_RELOCATIONS_RECORD relocationsRecord = { };
-    if (teHeader.DataDirectory[EFI_IMAGE_TE_DIRECTORY_ENTRY_BASERELOC].Size != 0)
+    if (relocations.Size != 0)
         relocationsRecord.relocations = ImageRelocations::Present;
+    else if (relocations.VirtualAddress == 0)
+        relocationsRecord.relocations = ImageRelocations::Stripped;
     (void)context.addRecord(index, relocationsRecord);
 
     info.hex("Signature", teHeader.Signature, 4);
@@ -591,6 +607,8 @@ USTATUS parseTeImageSectionBody(ParserContext & context, const UModelIndex & ind
     info.hex("Adjusted image base", adjustedImageBase);
     model->addInfo(index, info.below());
     addBuildPath(context, index, buildPathOfTe(ByteReader(body), teHeader));
+    if (isEfiSubsystem(teHeader.Subsystem))
+        context.verifyLater(ItemLists::EfiExecutables, index);
     parseImageData(context, index, body);
     return U_SUCCESS;
 }

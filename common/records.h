@@ -45,6 +45,7 @@ enum : UINT16 {
     PadFileGuid = 100,
     LastSectionPadding = 101,
     Integrity = 110,
+    SignatureBlock = 111,
     Reference = 120,
     Pin = 130,
     RecoveryPath = 140
@@ -71,7 +72,8 @@ enum : UINT8 {
     Fit = 4,
     Acm = 5,
     AmdEmbeddedFirmware = 6,
-    AmdDirectory = 7
+    AmdDirectory = 7,
+    BootBlock = 8 // Of a coreboot image
 };
 }
 
@@ -109,14 +111,76 @@ enum : UINT8 {
     AcmXmss = 23,
     MeManifestXmss = 24,
     AptioSignature = 25,
-    AptioRootSignature = 26
+    AptioRootSignature = 26,
+    MeModuleHash = 27,
+    MePartitionHash = 28,
+    HpTableSignature = 29,
+    DellSignature = 30,
+    ControllerHash = 31,
+    ControllerSignature = 32,
+    SlicSignature = 33,
+    FasrSignature = 34,
+    SectionSignature = 35,
+    DescriptorHash = 36,
+    PfrContentHash = 37,
+    PfrSignature = 38,
+    InsydeCapsuleHash = 39,
+    CseBootPolicyHash = 40,
+    PspSignature = 41,
+    PspKeySignature = 42,
+    PspBiosSignature = 43,
+    CbfsFileHash = 44,
+    DellVolumeHash = 45,
+    BootGuardBsis = 46,
+    HpHashTable = 47,
+    AmiHashedRomLayout = 48,
+    LenovoTcpaBlock = 49,
+    LenovoObbDigest = 50
 };
+}
+
+// Whether a mechanism is a signature, which nobody can make again without its private key. The others are hashes
+inline bool isSignatureMechanism(const UINT8 mechanism)
+{
+    switch (mechanism) {
+        case IntegrityMechanisms::KeyManifestSignature:
+        case IntegrityMechanisms::BootPolicySignature:
+        case IntegrityMechanisms::FspManifestSignature:
+        case IntegrityMechanisms::HpRanges:
+        case IntegrityMechanisms::HpSignature:
+        case IntegrityMechanisms::ControllerRanges:
+        case IntegrityMechanisms::AcmSignature:
+        case IntegrityMechanisms::VolumeSignature:
+        case IntegrityMechanisms::FmpSignature:
+        case IntegrityMechanisms::MeManifestSignature:
+        case IntegrityMechanisms::AcmXmss:
+        case IntegrityMechanisms::MeManifestXmss:
+        case IntegrityMechanisms::AptioSignature:
+        case IntegrityMechanisms::AptioRootSignature:
+        case IntegrityMechanisms::HpTableSignature:
+        case IntegrityMechanisms::DellSignature:
+        case IntegrityMechanisms::ControllerSignature:
+        case IntegrityMechanisms::SlicSignature:
+        case IntegrityMechanisms::FasrSignature:
+        case IntegrityMechanisms::SectionSignature:
+        case IntegrityMechanisms::PfrSignature:
+        case IntegrityMechanisms::PspSignature:
+        case IntegrityMechanisms::PspKeySignature:
+        case IntegrityMechanisms::PspBiosSignature:     return true;
+    }
+    return false;
 }
 
 // What verifying found. NotVerified stands for an algorithm, key or scheme the parser can't verify, which the
 // builder treats as valid, as it can't tell whether the platform accepts it
 namespace IntegrityResults {
 enum : UINT8 { Valid = 1, Invalid = 2, NotVerified = 3 };
+}
+
+// The result of a check that could be made
+inline UINT8 integrityResultOf(const bool valid)
+{
+    return valid ? IntegrityResults::Valid : IntegrityResults::Invalid;
 }
 
 // How a reference field holds its target: PhysicalAddress is a 32-bit address below 4 GB, in a field of 4
@@ -136,7 +200,7 @@ enum : UINT8 {
 
 // What a reference is for, when its item has several
 namespace ReferencePurposes {
-enum : UINT8 { Unnamed, ResetVector, FitPointer, PeiCoreEntryPoint, BootVolume, ApStartupCode };
+enum : UINT8 { Unnamed, ResetVector, FitPointer, PeiCoreEntryPoint, BootVolume, ApStartupCode, MasterHeader };
 }
 
 // Gaps between fields are explicit reserved fields, so a record has no indeterminate bytes,
@@ -302,6 +366,16 @@ typedef struct INTEGRITY_RECORD_ {
     enum { kind = RecordKinds::Integrity };
 } INTEGRITY_RECORD;
 
+// Added to an item that holds its own signature or hash, for the bytes these can't cover: those of the key and
+// of the signature or hash itself, and the room for checking it that some formats have next to them. The offset
+// counts from the start of the image, and the group is that of the integrity records of the signature or hash
+typedef struct SIGNATURE_BLOCK_RECORD_ {
+    UINT32   offset;
+    UINT32   size;
+    UINT32   group;
+    enum { kind = RecordKinds::SignatureBlock };
+} SIGNATURE_BLOCK_RECORD;
+
 // A field of an item that points at other bytes, such as the address of a FIT entry: where the field lies in
 // the item's bytes (header, body and tail) and how wide it is, its raw value and encoding, what it is for, and
 // whether the parser found no item at the target. A builder that moves the target writes the field anew
@@ -356,6 +430,7 @@ static_assert(sizeof(SPLIT_ITEM_REST_RECORD) == 4, "SPLIT_ITEM_REST_RECORD must 
 static_assert(sizeof(PAD_FILE_GUID_RECORD) == 20, "PAD_FILE_GUID_RECORD must not have padding");
 static_assert(sizeof(LAST_SECTION_PADDING_RECORD) == 4, "LAST_SECTION_PADDING_RECORD must not have padding");
 static_assert(sizeof(INTEGRITY_RECORD) == 16, "INTEGRITY_RECORD must not have padding");
+static_assert(sizeof(SIGNATURE_BLOCK_RECORD) == 4 + 4 + 4, "SIGNATURE_BLOCK_RECORD must not have padding");
 static_assert(sizeof(REFERENCE_RECORD) == 16, "REFERENCE_RECORD must not have padding");
 static_assert(sizeof(PIN_RECORD) == 4, "PIN_RECORD must not have padding");
 static_assert(sizeof(RECOVERY_PATH_RECORD) == 4, "RECOVERY_PATH_RECORD must not have padding");

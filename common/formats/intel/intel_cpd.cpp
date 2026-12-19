@@ -29,6 +29,7 @@
 #include "../../records.h"
 #include "../../types.h"
 #include "../../utility.h"
+#include "intel_cpd_hashes.h"
 #include "intel_cse_extension.h"
 #include "intel_me_manifest.h"
 
@@ -39,6 +40,7 @@ typedef struct CPD_PARTITION_INFO_ {
     bool hasMetaData = false;
     UINT32 tableLength = 0; // As the partition table gives it, which is the unpacked size of a Huffman module
     UByteArray attributes;  // The module attributes extension of its metadata
+    UINT8 imageHashResult = 0; // One of IntegrityResults for an unpacked module with an image hash
     UModelIndex index;
     friend bool operator<(const struct CPD_PARTITION_INFO_ & lhs, const struct CPD_PARTITION_INFO_ & rhs)
     {
@@ -115,8 +117,8 @@ static void addSplitItemRest(ParserContext & context, const UModelIndex & index,
 
 // Adds the unpacked data of a compressed module to its item, and checks the image hash its metadata holds. Huffman
 // modules of newer partitions have no metadata. Returns false for a module left as it is, such as an encrypted one
-static bool unpackCpdModule(ParserContext & context, const UModelIndex & index,
-                            const CPD_PARTITION_INFO & partition, const CPD_MANIFEST_HEADER & manifest)
+static bool unpackCpdModule(ParserContext & context, const UModelIndex & index, CPD_PARTITION_INFO & partition,
+                            const CPD_MANIFEST_HEADER & manifest)
 {
     TreeModel* model = context.model;
     const UByteArray module = model->body(index);
@@ -170,7 +172,8 @@ static bool unpackCpdModule(ParserContext & context, const UModelIndex & index,
     UByteArray stored = partition.attributes.mid(CpdExtModuleImageHashOffset);
     std::reverse(stored.begin(), stored.end());
     model->addInfo(index, info.below());
-    addUnpackedMeModule(context, index, unpacked, stored);
+    const bool valid = addUnpackedMeModule(context, index, unpacked, stored);
+    partition.imageHashResult = integrityResultOf(valid);
     return true;
 }
 
@@ -239,17 +242,120 @@ static UByteArray cpdModuleAttributes(const UByteArray & metadata)
     return attributes;
 }
 
+UINT32 cpdPartitionSize(const UByteArray & region, const UINT64 offset)
+{
+    const ByteReader reader(region);
+    CPD_REV1_HEADER header;
+    if (!reader.read(offset, header)
+        || header.Signature != CPD_SIGNATURE
+        || (header.HeaderVersion != 1 && header.HeaderVersion != 2))
+        return 0;
+
+    // The manifest is the first module
+    const UINT64 tableHeaderSize = header.HeaderVersion == 2 ? sizeof(CPD_REV2_HEADER) : sizeof(CPD_REV1_HEADER);
+    const UINT64 tableSize = tableHeaderSize + (UINT64)header.NumEntries * sizeof(CPD_ENTRY);
+    CPD_ENTRY entry;
+    if (header.NumEntries == 0
+        || !reader.read(offset + tableHeaderSize, entry)
+        || !uFromLatin1(reinterpret_cast<const char*>(entry.EntryName), sizeof(entry.EntryName)).endsWith(".man"))
+        return 0;
+    const UINT64 manifest = offset + entry.Offset.Offset;
+    const UINT64 manifestEnd = manifest + entry.Length;
+    CPD_MANIFEST_HEADER manifestHeader;
+    if (!reader.read(manifest, manifestHeader) || manifestHeader.HeaderId != ME_MANIFEST_HEADER_ID)
+        return 0;
+
+    UINT32 size = 0;
+    UINT64 position = manifest + (UINT64)manifestHeader.HeaderLength * sizeof(UINT32);
+    CPD_EXTENTION_HEADER extension;
+    while (size == 0 && position + sizeof(extension) <= manifestEnd && reader.read(position, extension)) {
+        CPD_EXT_PARTITION_INFO partitionInfo;
+        CPD_EXT_IFWI_PARTITION_MANIFEST partitionManifest;
+        if (extension.Type == CPD_EXT_TYPE_PARTITION_INFO && reader.read(position, partitionInfo))
+            size = partitionInfo.PartitionLength;
+        else if (extension.Type == CPD_EXT_TYPE_IFWI_PARTITION_MANIFEST
+                 && reader.read(position, partitionManifest))
+            size = partitionManifest.CompletePartitionLength;
+        if (extension.Length < sizeof(extension))
+            break;
+        position += extension.Length;
+    }
+
+    // A partition holds its whole table and manifest
+    if (size < tableSize || offset + size < manifestEnd || offset + size > (UINT64)region.size())
+        return 0;
+    return size;
+}
+
+static UString cpdEntryName(const CPD_ENTRY & entry)
+{
+    return uFromLatin1(reinterpret_cast<const char*>(entry.EntryName), sizeof(entry.EntryName));
+}
+
+// The lengths of modules in the flash by name, which their metadata gives. The table has others for packed modules
+static std::map<UString, UINT32> cpdModuleLengths(const UByteArray & partition,
+                                                  const std::vector<CPD_ENTRY> & entries)
+{
+    std::map<UString, UINT32> lengths;
+    for (size_t i = 0; i < entries.size(); i++) {
+        UString name = cpdEntryName(entries[i]);
+        if (!name.endsWith(".met") || entries[i].Offset.Offset >= (UINT32)partition.size())
+            continue;
+        const UByteArray attributes =
+            cpdModuleAttributes(partition.mid(entries[i].Offset.Offset, entries[i].Length));
+        CPD_EXT_MODULE_ATTRIBUTES header;
+        if (!ByteReader(attributes).read(0, header))
+            continue;
+        name.chop(4);
+        lengths[name] = header.CompressedSize;
+    }
+    return lengths;
+}
+
+UINT64 cpdContentsEnd(const UByteArray & partition)
+{
+    const ByteReader reader(partition);
+    const UINT64 partitionEnd = reader.size();
+    CPD_REV1_HEADER header;
+    if (!reader.read(0, header)
+        || (header.HeaderVersion != CPD_HEADER_VERSION_1 && header.HeaderVersion != CPD_HEADER_VERSION_2))
+        return partitionEnd;
+    UINT64 headerSize = sizeof(CPD_REV1_HEADER);
+    if (header.HeaderVersion == CPD_HEADER_VERSION_2)
+        headerSize = sizeof(CPD_REV2_HEADER);
+    std::vector<CPD_ENTRY> entries;
+    if (!reader.readArray(headerSize, header.NumEntries, entries))
+        return partitionEnd;
+
+    const std::map<UString, UINT32> lengths = cpdModuleLengths(partition, entries);
+    UINT64 end = headerSize + (UINT64)entries.size() * sizeof(CPD_ENTRY);
+    end = std::max(end, (UINT64)cpdPartitionSize(partition, 0));
+    for (size_t i = 0; i < entries.size(); i++) {
+        const CPD_ENTRY & entry = entries[i];
+        if (entry.Offset.Offset == 0 || entry.Length == 0)
+            continue;
+        const std::map<UString, UINT32>::const_iterator length = lengths.find(cpdEntryName(entry));
+        if (length != lengths.end())
+            end = std::max(end, (UINT64)entry.Offset.Offset + length->second);
+        else if (entry.Offset.HuffmanCompressed)
+            return partitionEnd; // The length in the table is the one of the unpacked module
+        else
+            end = std::max(end, (UINT64)entry.Offset.Offset + entry.Length);
+    }
+    return std::min(end, partitionEnd);
+}
+
 // Version 2 headers keep a CRC32 of the header and the entries with the checksum zeroed, version 1 headers a
 // checksum8 of the same bytes. Some version 1 directories cover the header alone, so that checksum is valid too
 static void addCpdChecksum(ItemInfo & info, const UByteArray & table, const UINT8 headerVersion)
 {
     const ByteReader reader(table);
-    UByteArray covered = table;
     if (headerVersion == CPD_HEADER_VERSION_2) {
         CPD_REV2_HEADER header;
         if (!reader.read(0, header))
             return;
-        memset(covered.data() + offsetof(CPD_REV2_HEADER, Checksum), 0, sizeof(header.Checksum));
+        const UByteArray covered =
+            withZeroedField(table, offsetof(CPD_REV2_HEADER, Checksum), sizeof(header.Checksum));
         const UINT8* bytes = reinterpret_cast<const UINT8*>(covered.constData());
         info.checksum("Checksum", header.Checksum, (UINT32)crc32(0, bytes, (UINT32)covered.size()), 8);
         return;
@@ -258,7 +364,8 @@ static void addCpdChecksum(ItemInfo & info, const UByteArray & table, const UINT
     CPD_REV1_HEADER header;
     if (!reader.read(0, header))
         return;
-    covered.data()[offsetof(CPD_REV1_HEADER, HeaderChecksum)] = 0;
+    const UByteArray covered =
+        withZeroedField(table, offsetof(CPD_REV1_HEADER, HeaderChecksum), sizeof(header.HeaderChecksum));
     const UINT8* bytes = reinterpret_cast<const UINT8*>(covered.constData());
     UINT8 computed = calculateChecksum8(bytes, (UINT32)covered.size());
     const UINT8 headerAlone = calculateChecksum8(bytes, sizeof(CPD_REV1_HEADER));
@@ -544,6 +651,11 @@ USTATUS parseCpdRegion(ParserContext & context, const UByteArray & region, const
     }
 
     // Partition map is consistent
+    CpdItems directory;
+    directory.base = model->base(index);
+    directory.firstPartSize = firstPartSize;
+    if (secondPart.isValid())
+        directory.restBase = model->base(secondPart) + model->headerSize(secondPart);
     for (size_t i = 0; i < partitions.size(); i++) {
         // The items behind the cut of a split partition go into its second part
         const UINT32 start = partitions[i].ptEntry.Offset.Offset;
@@ -563,6 +675,11 @@ USTATUS parseCpdRegion(ParserContext & context, const UByteArray & region, const
 
         name = uFromLatin1(reinterpret_cast<const char*>(partitions[i].ptEntry.EntryName),
                            sizeof(partitions[i].ptEntry.EntryName));
+        CpdItem item;
+        item.name = name;
+        item.offset = start;
+        item.size = (UINT32)partition.size();
+        item.attributes = partitions[i].attributes;
         ItemInfo info;
         info.yesNo("Huffman compressed", partitions[i].ptEntry.Offset.HuffmanCompressed);
         // It's a manifest
@@ -581,6 +698,7 @@ USTATUS parseCpdRegion(ParserContext & context, const UByteArray & region, const
                                   header, body, partParent);
                 // The extensions follow the header, so the header's size is their local offset
                 parseCpdExtensionsArea(context, partitionIndex, (UINT32)header.size());
+                item.index = partitionIndex;
             }
             else {
                 // A manifest that can't be parsed still needs its bytes in the tree
@@ -591,6 +709,7 @@ USTATUS parseCpdRegion(ParserContext & context, const UByteArray & region, const
                     CpdMessages::ManifestUnreadable,
                     UString("CPD manifest partition is compressed or has an invalid header, not parsed"),
                     partitionIndex);
+                item.index = partitionIndex;
             }
         }
         // It's a metadata
@@ -602,6 +721,7 @@ USTATUS parseCpdRegion(ParserContext & context, const UByteArray & region, const
                 model->addItem(partOffset, Types::CpdPartition, Subtypes::MetadataCpdPartition, name, UString(),
                                info.lines(), UByteArray(), partition, UByteArray(), Fixed, partParent);
             parseCpdExtensionsArea(context, partitionIndex, 0);
+            item.index = partitionIndex;
         }
         // It's a code
         else {
@@ -641,8 +761,12 @@ USTATUS parseCpdRegion(ParserContext & context, const UByteArray & region, const
             else if (!isDirectory && (isCut || !unpackCpdModule(context, codeIndex, partitions[i], manifest))) {
                 (void)parseRawArea(context, codeIndex);
             }
+            item.index = codeIndex;
+            item.imageHashResult = partitions[i].imageHashResult;
         }
+        directory.items.push_back(item);
     }
+    verifyCpdHashes(context, region, directory);
 
     return U_SUCCESS;
 }

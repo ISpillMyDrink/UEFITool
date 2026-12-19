@@ -25,6 +25,7 @@
 #include "../../types.h"
 #include "../../utility.h"
 #include "../uefi/uefi_volume.h"
+#include "ami_hashed_rom_layout.h"
 
 // The hash of version 1 covers the files of the volume up to the next multiple of this
 #define AMI_V1_SIZE_ALIGNMENT 0x400
@@ -67,7 +68,7 @@ static void keepRange(ParserContext & context, const UModelIndex & section, cons
 
 static void parseV1(ParserContext & context, const UByteArray & data, const UModelIndex & section)
 {
-    AMI_HASH_FILE_V1 file;
+    AMI_HASH_FILE_V1 file = { };
     (void)ByteReader(data).read(0, file);
     ItemInfo info;
     info.hex("Size", file.Size);
@@ -78,7 +79,7 @@ static void parseV1(ParserContext & context, const UByteArray & data, const UMod
 
 static void parseV2(ParserContext & context, const UByteArray & data, const UModelIndex & section)
 {
-    AMI_HASH_FILE_V2 file;
+    AMI_HASH_FILE_V2 file = { };
     (void)ByteReader(data).read(0, file);
     ItemInfo info;
     for (size_t i = 0; i < AMI_HASH_FILE_V2_RANGES; i++) {
@@ -93,7 +94,7 @@ static void parseV2(ParserContext & context, const UByteArray & data, const UMod
 static void parseV3(ParserContext & context, const UByteArray & data, const UModelIndex & section)
 {
     // The short form reads as the long one with the reserved bytes it lacks
-    AMI_HASH_FILE_V3 file;
+    AMI_HASH_FILE_V3 file = { };
     const UByteArray whole = data + UByteArray((int)(sizeof(file) - data.size()), (char)ERASED_BYTE);
     (void)ByteReader(whole).read(0, file);
     static const char* const labels[AMI_HASH_FILE_V3_SEGMENTS] = {
@@ -207,7 +208,7 @@ static void verifyV1(ParserContext & context, const UModelIndex & root, PROTECTE
             text += usprintf(", the files of the volume end at %Xh", end);
         context.msgError(ProtectedRangeMessages::AmiV1HashInvalid, text, model->findByBase(range.Offset));
     }
-    keepRangeResult(context, root, range, IntegrityMechanisms::AmiV1, result);
+    keepRangeResult(context, range, IntegrityMechanisms::AmiV1, result);
 }
 
 // Firmware keeps a backup of its boot block at a lower address. Its range has the size of the boot block's, in
@@ -246,13 +247,21 @@ static void verifyV2(ParserContext & context, const UModelIndex & root, const PR
         context.model->addInfoLine(range.Source,
                                    usprintf("Boot block backup at %08Xh: %s", addressedRange.Offset, state));
         if (isPresent)
-            keepRangeResult(context, root, range, IntegrityMechanisms::AmiV2, result);
+            keepRangeResult(context, range, IntegrityMechanisms::AmiV2, result);
+        return;
+    }
+    // The signed layout went into the range after this hash was made, and what the layout was before isn't known
+    if (result == IntegrityResults::Invalid && onlyHashedRomLayoutDiffers(context, range.Offset, range.Size)) {
+        ItemInfo info;
+        info.hex("Range address", addressedRange.Offset);
+        info.notVerified("Range hash", "only the hashed ROM layout in it differs");
+        context.model->addInfoLine(range.Source, info.toString());
         return;
     }
     if (result == IntegrityResults::Invalid)
         context.msgError(ProtectedRangeMessages::AmiV2HashInvalid, rangeMismatchText("AMI v2", range),
                          context.model->findByBase(range.Offset));
-    keepRangeResult(context, root, range, IntegrityMechanisms::AmiV2, result);
+    keepRangeResult(context, range, IntegrityMechanisms::AmiV2, result);
 }
 
 // The ranges are one check, which can't be done when one of them lies outside the image
@@ -263,7 +272,6 @@ static void verifyV3(ParserContext & context, const UModelIndex & root, std::vec
     for (size_t i = 0; i < ranges.size(); i++) {
         PROTECTED_RANGE & range = ranges[i];
         placeRange(context, range);
-        context.markProtectedRange(root, range);
         if (!isRangeInImage(context, root, range, "AMI v3"))
             continue;
         data += context.openedImage.mid(range.Offset, range.Size);
@@ -272,7 +280,7 @@ static void verifyV3(ParserContext & context, const UModelIndex & root, std::vec
     UINT8 result = IntegrityResults::NotVerified;
     if (inImage.size() == ranges.size()) {
         const bool isValid = hashOf(TCG_HASH_ALGORITHM_ID_SHA256, data) == ranges[0].Hash;
-        result = isValid ? IntegrityResults::Valid : IntegrityResults::Invalid;
+        result = integrityResultOf(isValid);
     }
     if (result == IntegrityResults::Invalid)
         context.msgError(ProtectedRangeMessages::AmiV3HashInvalid,

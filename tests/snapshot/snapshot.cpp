@@ -180,6 +180,7 @@ static std::string referencePurposeName(const UINT8 purpose)
         case ReferencePurposes::PeiCoreEntryPoint: return " purpose=pei-core-entry-point";
         case ReferencePurposes::BootVolume:        return " purpose=boot-volume";
         case ReferencePurposes::ApStartupCode:     return " purpose=ap-startup-code";
+        case ReferencePurposes::MasterHeader:      return " purpose=master-header";
     }
     std::ostringstream o;
     o << " purpose=" << (unsigned)purpose;
@@ -216,9 +217,44 @@ static std::string integrityMechanismName(const UINT8 mechanism)
         case IntegrityMechanisms::MeManifestXmss:       return "me-manifest-xmss-signature";
         case IntegrityMechanisms::AptioSignature:       return "aptio-signature";
         case IntegrityMechanisms::AptioRootSignature:   return "aptio-root-signature";
+        case IntegrityMechanisms::MeModuleHash:         return "me-module-hash";
+        case IntegrityMechanisms::MePartitionHash:      return "me-partition-hash";
+        case IntegrityMechanisms::HpTableSignature:     return "hp-table-signature";
+        case IntegrityMechanisms::DellSignature:        return "dell-signature";
+        case IntegrityMechanisms::ControllerHash:       return "controller-hash";
+        case IntegrityMechanisms::ControllerSignature:  return "controller-signature";
+        case IntegrityMechanisms::SlicSignature:        return "slic-signature";
+        case IntegrityMechanisms::FasrSignature:        return "fasr-signature";
+        case IntegrityMechanisms::SectionSignature:     return "section-signature";
+        case IntegrityMechanisms::DescriptorHash:       return "descriptor-hash";
+        case IntegrityMechanisms::PfrContentHash:       return "pfr-content-hash";
+        case IntegrityMechanisms::PfrSignature:         return "pfr-signature";
+        case IntegrityMechanisms::InsydeCapsuleHash:    return "insyde-capsule-hash";
+        case IntegrityMechanisms::CseBootPolicyHash:    return "cse-boot-policy-hash";
+        case IntegrityMechanisms::PspSignature:         return "psp-signature";
+        case IntegrityMechanisms::PspKeySignature:      return "psp-key-signature";
+        case IntegrityMechanisms::PspBiosSignature:     return "psp-bios-signature";
+        case IntegrityMechanisms::CbfsFileHash:         return "cbfs-file-hash";
+        case IntegrityMechanisms::HpHashTable:          return "hp-hash-table";
+        case IntegrityMechanisms::AmiHashedRomLayout:   return "ami-hashed-rom-layout";
+        case IntegrityMechanisms::LenovoTcpaBlock:      return "lenovo-tcpa-block";
+        case IntegrityMechanisms::LenovoObbDigest:      return "lenovo-obb-digest";
+        case IntegrityMechanisms::BootGuardBsis:        return "boot-guard-bsis";
+        case IntegrityMechanisms::DellVolumeHash:       return "dell-volume-hash";
     }
     std::ostringstream o;
     o << (unsigned)mechanism;
+    return o.str();
+}
+
+static std::string coverageName(const UINT8 coverage)
+{
+    switch (coverage) {
+        case ItemCoverage::Partial: return "partial";
+        case ItemCoverage::Full:    return "full";
+    }
+    std::ostringstream o;
+    o << (unsigned)coverage;
     return o.str();
 }
 
@@ -272,6 +308,7 @@ static std::string recoveryPathReasonName(const UINT8 reason)
         case RecoveryPathReasons::Acm:                 return "acm";
         case RecoveryPathReasons::AmdEmbeddedFirmware: return "amd-embedded-firmware";
         case RecoveryPathReasons::AmdDirectory:        return "amd-directory";
+        case RecoveryPathReasons::BootBlock:           return "boot-block";
     }
     std::ostringstream o;
     o << (unsigned)reason;
@@ -306,6 +343,7 @@ static std::string recordText(const TreeModel & model, const UModelIndex & index
     LAST_SECTION_PADDING_RECORD lastSectionPadding;
     PIN_RECORD pin;
     INTEGRITY_RECORD integrity;
+    SIGNATURE_BLOCK_RECORD signatureBlock;
     RECOVERY_PATH_RECORD recoveryPath;
     PE32_IMAGE_SECTION_RECORD pe32;
     IMAGE_RELOCATIONS_RECORD relocations;
@@ -425,6 +463,10 @@ static std::string recordText(const TreeModel & model, const UModelIndex & index
         else
             o << hex(integrity.offset) << '+' << hex(integrity.size);
     }
+    else if (decode(record, signatureBlock)) {
+        o << "signature-block group=" << signatureBlock.group;
+        o << " range=" << hex(signatureBlock.offset) << '+' << hex(signatureBlock.size);
+    }
     else if (decode(record, pin)) {
         o << "pin reason=" << pinReasonName(pin.reason);
         if (pin.reason == PinReasons::RunsInPlace)
@@ -469,17 +511,24 @@ static void dumpItem(std::ostream & out, const TreeModel & model, const UModelIn
     // Base is only valid for items physically present in the image, not for children of compressed ones
     const UModelIndex parent = index.parent();
     const bool hasBase = !model.compressed(index) || (parent.isValid() && !model.compressed(parent));
+    const std::string base = hasBase ? hex(model.base(index)) : "-";
     out
         << "  offset="
         << hex(model.offset(index))
         << " base="
-        << (hasBase ? hex(model.base(index)) : "-")
+        << base
         << " fixed="
-        << (model.fixed(index) ? 1 : 0)
+        << (unsigned)model.fixed(index)
         << " compressed="
-        << (model.compressed(index) ? 1 : 0)
-        << " marking="
-        << (unsigned)model.marking(index);
+        << (unsigned)model.compressed(index);
+    if (model.coverage(index) != ItemCoverage::None)
+        out
+            << " coverage="
+            << coverageName(model.coverage(index))
+            << ':'
+            << integrityResultName(model.coverageResult(index));
+    if (model.coverage(index) != ItemCoverage::None && model.coverageKind(index) == CoverageKinds::Hash)
+        out << ":hashed";
     if (model.action(index) != Actions::NoAction)
         out << " action=" << str(actionTypeToUString(model.action(index)));
     out << '\n';

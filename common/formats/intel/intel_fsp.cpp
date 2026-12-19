@@ -240,7 +240,7 @@ static ItemInfo verifySignature(ParserContext & context, const UModelIndex & ite
     UINT8 result = IntegrityResults::NotVerified;
     if (check != RSA_SIGNATURE_NOT_SUPPORTED) {
         const bool isValid = check == RSA_SIGNATURE_VALID;
-        result = isValid ? IntegrityResults::Valid : IntegrityResults::Invalid;
+        result = integrityResultOf(isValid);
         info.result(label, isValid);
     }
     else if (isRsa) {
@@ -254,6 +254,8 @@ static ItemInfo verifySignature(ParserContext & context, const UModelIndex & ite
     context.integrityGroups++;
     context.addIntegrity(item, IntegrityMechanisms::FspManifestSignature, algorithm, result,
                          context.integrityGroups, context.model->base(item), keyOffset);
+    context.addSignatureBlock(item, context.model->base(item) + keyOffset,
+                              context.model->base(item) + (UINT32)keySignature.end);
     if (result == IntegrityResults::Invalid) {
         context.msgError(FspMessages::ManifestSignatureInvalid,
                          UString("Intel FSP boot manifest signature is invalid"), item);
@@ -321,7 +323,7 @@ static ItemInfo verifyHash(ParserContext & context, const UModelIndex & item, co
     else
         sha256(data.constData(), (unsigned long)data.size(), hash);
     const bool isValid = memcmp(hash, stored->bytes.data(), stored->bytes.size()) == 0;
-    const UINT8 result = isValid ? IntegrityResults::Valid : IntegrityResults::Invalid;
+    const UINT8 result = integrityResultOf(isValid);
     context.integrityGroups++;
     for (size_t i = 0; i < places.size(); i++) {
         context.addIntegrity(item, IntegrityMechanisms::FspHash, stored->algorithm, result,

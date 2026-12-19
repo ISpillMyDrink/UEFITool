@@ -1,0 +1,116 @@
+# CBFS
+
+The file system of coreboot images. It holds the stages of coreboot, the payload they start, and the firmware and the
+settings they need.
+
+- **Code:** `coreboot_cbfs.h` has the structures with all their fields, `coreboot_cbfs.cpp` the parser,
+  `coreboot_cbfs_tests.cpp` the tests.
+- **Items:** a file system with an item for each file. What is found in the data of a file is below it, unpacked first if
+  need be. A payload has an item for each of its segments.
+
+| Item type | Subtype | Shown as |
+|-----------|---------|----------|
+| `CbfsFileSystem` |  | CBFS |
+| `CbfsFile` | the type of the file, as its header has it | CBFS file |
+| `CbfsPayloadSegment` | `CodeCbfsPayloadSegment`, `DataCbfsPayloadSegment`, `UnknownCbfsPayloadSegment` | CBFS payload segment |
+
+The subtype is the lowest byte of the type, except for the three `CBFS_SUBTYPE_` values.
+
+## Where it is
+
+In areas of the [flash map](coreboot_flash_map.md), such as `COREBOOT`, `FW_MAIN_A` and `RW_LEGACY`. One image can have
+several. Older images have no flash map, and their file system ends at the end of the flash.
+
+## Example
+
+```
+Name              Type       Subtype      Text
+CBFS              CBFS
+  CBFS file       CBFS file  Stage        fallback/romstage
+  CBFS file       CBFS file  Microcode    cpu_microcode_blob.bin
+  CBFS file       CBFS file  Empty
+  CBFS file             CBFS file             Payload  fallback/payload
+    CBFS payload segment  CBFS payload segment  Code
+```
+
+The info of a file:
+
+```
+File name: fallback/romstage
+File type: 11h
+SHA256 data hash: valid
+Load address: FEF80000h
+Entry point: FEF8000Ch
+Memory size: 10D10h (68880)
+```
+
+## Layout
+
+All numbers have their highest byte first. A file is:
+
+| Offset | Structure | What |
+|--------|-----------|------|
+| 0 | `CBFS_FILE_HEADER` (24 bytes) | signature `LARCHIVE`, size of the data, type, offsets of the attributes and the data |
+| 24 | text | the name, up to a zero |
+| attributes offset | `CBFS_ATTRIBUTE` (8 bytes) and its data, for each attribute | compression, hash, place and alignment, addresses of a stage |
+| data offset | data | |
+
+The data of some files start with a header of their own, which the item shows as a part of its header:
+
+| File type | Structure | What |
+|-----------|-----------|------|
+| Stage (old) | `CBFS_OLD_STAGE_HEADER` (28 bytes) | compression, entry point, address, sizes; the lowest byte first |
+| Payload | `CBFS_PAYLOAD_SEGMENT` (28 bytes), for each segment | type, compression, address, place and sizes; the segment with the entry point is the last one |
+
+The file of the type `CBFS_FILE_MASTER_HEADER` holds only the `CBFS_MASTER_HEADER` (32 bytes): version, sizes of the flash and
+the boot block, alignment, the place of the first file. Newer tools write 4 as the size of the boot block.
+
+A boot block ends with the instruction the processor starts with, 16 bytes before its end, and the address of the master header in
+its last four bytes, with the lowest byte first. The address of the [FIT](../intel/intel_fit.md), where there is one, is 64 bytes
+before the end.
+
+The next file starts at the next boundary of 64 bytes, counted from the start of the file system. Free space is a file too, of
+the type `CBFS_FILE_EMPTY`. Nothing gives the number of files or the size of the file system.
+
+## How it is found
+
+By `CBFS_FILE_SIGNATURE` at any offset of a raw area. The tools that write the file system hold the signature too. So the data and
+the attributes have to lie in the area, and the name has to be text that ends with a zero.
+
+## What is verified
+
+The SHA-256 hash of the data of a file, where an attribute holds one. The header, the name and the attributes are in no
+hash.
+
+## Messages
+
+| Number | Level | Message | Cause |
+|--------|-------|---------|-------|
+| CBFS-001 | error | Hash of the CBFS file is invalid | the data doesn't have the hash in the attribute |
+| CBFS-002 | error | ... can't be unpacked | damaged data of a file or of a segment of a payload |
+
+## Decisions
+
+- **The addresses of the image** come from the boot block: its end is at 4 GB when its last four bytes lead to the master header
+  that way, and nothing follows it in its region. A volume top file in such an image belongs to an FSP and says nothing about
+  the flash. On platforms where another processor loads the boot block, it lies elsewhere in its region, and the image
+  has no addresses.
+- **Volumes linked for another address** give no warning, as coreboot copies them to memory and relocates them there.
+- **Bytes between two files** are the tail of the first one, also when they hold what is left of older contents.
+- **What unpacks to too much** stays packed, with the message RAW-008. Real images hold dozens of packed files, so the size
+  they unpack to counts, not their number.
+- **A payload whose segments aren't in the order of their data** is searched as a whole.
+
+## Not done yet
+
+- Data packed with Zstandard aren't unpacked.
+- In an AMD image the items of the PSP directories cut the file system into parts, as they lie in one of its files.
+
+## Not known
+
+Nothing.
+
+## For the image builder
+
+A file can move when neither an attribute nor the code in it gives its place. Files in front of it, or an empty one, take
+the space. The hash attribute has to match new data.

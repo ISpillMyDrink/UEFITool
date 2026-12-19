@@ -34,16 +34,21 @@
 #include "controllers/smsc_firmware.h"
 #include "controllers/smsc_keyboard_firmware.h"
 #include "controllers/ti_firmware.h"
+#include "coreboot/coreboot_archive.h"
+#include "coreboot/coreboot_cbfs.h"
+#include "coreboot/coreboot_flash_map.h"
 #include "dell/dell_dvar.h"
 #include "dell/dell_hash_table.h"
 #include "dell/dell_record_table.h"
 #include "dell/dell_sist_block.h"
+#include "dell/dell_volume_hash_table.h"
 #include "dell/dell_wlan_firmware.h"
 #include "fujitsu/fujitsu_packed.h"
 #include "hp/hp_boot_block.h"
 #include "hp/hp_controller_firmware.h"
 #include "hp/hp_copy_table.h"
 #include "hp/hp_flash_log.h"
+#include "hp/hp_hash_table.h"
 #include "hp/hp_range_table.h"
 #include "hp/hp_signature_page.h"
 #include "hp/hp_version_block.h"
@@ -73,11 +78,13 @@
 #include "lenovo/lenovo_area_table.h"
 #include "lenovo/lenovo_flash_map.h"
 #include "lenovo/lenovo_lenv.h"
+#include "lenovo/lenovo_tcpa_block.h"
 #include "lenovo/lenovo_vpd.h"
 #include "microsoft/microsoft_region_list.h"
 #include "microsoft/microsoft_slic.h"
 #include "misc/fasr_manifest.h"
 #include "misc/pictures.h"
+#include "misc/sounds.h"
 #include "phoenix/phoenix_cmdb.h"
 #include "phoenix/phoenix_evsa.h"
 #include "phoenix/phoenix_flash_map.h"
@@ -88,6 +95,7 @@
 #include "uefi/uefi_option_rom.h"
 #include "uefi/uefi_pcd_database.h"
 #include "uefi/uefi_startup_ap.h"
+#include "uefi/uefi_volume_template.h"
 #include "uefi/uefi_vss.h"
 
 #define WHOLE_VALUE 0xFFFFFFFF // The mask of a format that all bits of its value mark
@@ -106,6 +114,12 @@ static const RawAreaFormat formatTable[] = {
       amiRomLayoutSize, parseAmiRomLayout },
     { ASUS_BACKUP_SIGNATURE, WHOLE_VALUE, 0, Types::AsusBackupStore, 0,
       asusBackupStoreSize, parseAsusBackupStore },
+    { COREBOOT_ARCHIVE_SIGNATURE, WHOLE_VALUE, 0, Types::CorebootArchive, 0,
+      corebootArchiveSize, parseCorebootArchive },
+    { CBFS_FILE_SIGNATURE, WHOLE_VALUE, 0, Types::CbfsFileSystem, 0,
+      cbfsSize, parseCbfs },
+    { COREBOOT_FLASH_MAP_SIGNATURE, WHOLE_VALUE, 0, Types::CorebootFlashMap, 0,
+      corebootFlashMapSize, parseCorebootFlashMap },
     { DELL_HASH_TABLE_SIGNATURE, WHOLE_VALUE, DELL_SIGNATURE_SIZE, Types::DellHashTable, 0,
       dellHashTableSize, parseDellHashTable },
     { DELL_HASH_TABLE_SIGNATURE, WHOLE_VALUE, 0, Types::DellHashTable, 0,
@@ -114,6 +128,8 @@ static const RawAreaFormat formatTable[] = {
       dellRecordTableSize, parseDellRecordTable },
     { DELL_SIST_SIGNATURE, WHOLE_VALUE, DELL_SIGNATURE_SIZE, Types::DellSistBlock, 0,
       dellSistBlockSize, parseDellSistBlock },
+    { (UINT32)DELL_VOLUME_HASH_TABLE_SIGNATURE, WHOLE_VALUE, 0, Types::DellVolumeHashTable, 0,
+      dellVolumeHashTableSize, parseDellVolumeHashTable },
     { DELL_WLAN_FIRMWARE_SIGNATURE, WHOLE_VALUE, 0, Types::DellWlanFirmware, 0, dellWlanFirmwareSize,
       parseDellWlanFirmware },
     { HP_BOOT_BLOCK_VALUE, WHOLE_VALUE, 0, Types::HpBootBlock, 0,
@@ -124,6 +140,8 @@ static const RawAreaFormat formatTable[] = {
       hpCopyTableSize, parseHpCopyTable },
     { HP_FLASH_LOG_VALUE, WHOLE_VALUE, 0, Types::HpFlashLog, 0,
       hpFlashLogSize, parseHpFlashLog },
+    { HP_HASH_TABLE_VALUE, WHOLE_VALUE, HP_HASH_TABLE_VALUE_OFFSET, Types::HpHashTable, 0,
+      hpHashTableSize, parseHpHashTable },
     { HP_SIGNATURE_PAGE_VALUE, WHOLE_VALUE, 0, Types::HpSignaturePage, 0,
       hpSignaturePageSize, parseHpSignaturePage },
     { HP_RANGE_SIGNATURE_2048, HP_RANGE_SIGNATURE_MASK, offsetof(HP_RANGE_TABLE_START, SignatureSize),
@@ -160,16 +178,25 @@ static const RawAreaFormat formatTable[] = {
       lenovoFlashMapSize, parseLenovoFlashMap },
     { LENV_STORE_SIGNATURE, WHOLE_VALUE, 0, Types::LenvStore, 0,
       lenovoLenvStoreSize, parseLenovoLenvStore },
+    { LENOVO_TCPA_BLOCK_SIGNATURE, WHOLE_VALUE, 0, Types::LenovoTcpaBlock, 0,
+      lenovoTcpaBlockSize, parseLenovoTcpaBlock },
     { LENOVO_VPD_SIGNATURE, WHOLE_VALUE, 0, Types::LenovoVpd, 0,
       lenovoVpdSize, parseLenovoVpd },
     { SURFACE_REGION_LIST_SIGNATURE, WHOLE_VALUE, 0, Types::SurfaceRegionList, 0,
       surfaceRegionListSize, parseSurfaceRegionList },
+    // Their types, 0 and 1, are everywhere in other data, so it is their texts that mark them
+    { SLIC_PUBKEY_MAGIC, WHOLE_VALUE, offsetof(SLIC_PUBKEY, Magic), Types::SlicData, 0,
+      slicPubkeySize, parseSlicPubkey },
+    { SLIC_MARKER_WINDOWS_VALUE, WHOLE_VALUE, offsetof(SLIC_MARKER, WindowsFlag), Types::SlicData, 0,
+      slicMarkerSize, parseSlicMarker },
     { BMP_SIGNATURE, BMP_SIGNATURE_MASK, 0, Types::Picture, 0,
       bmpPictureSize, parsePicture },
     { JPEG_SIGNATURE, JPEG_SIGNATURE_MASK, 0, Types::Picture, 0,
       jpegPictureSize, parsePicture },
     { PNG_SIGNATURE, WHOLE_VALUE, 0, Types::Picture, 0,
       pngPictureSize, parsePicture },
+    { RIFF_SIGNATURE, WHOLE_VALUE, 0, Types::Sound, 0,
+      waveSoundSize, parseWaveSound },
     { SONY_PICTURE_SIGNATURE, WHOLE_VALUE, 0, Types::SonyPicture, 0,
       sonyPictureSize, parseSonyPicture },
     { PCI_EXPANSION_ROM_SIGNATURE, PCI_EXPANSION_ROM_SIGNATURE_MASK, 0, Types::OptionRom, 0,
@@ -192,6 +219,8 @@ static const RawAreaFormat formatTable[] = {
       nsdbStoreSize, parseNsdbStore },
     { STARTUP_AP_DATA_SIGNATURE, WHOLE_VALUE, 0, Types::StartupApDataEntry, 0,
       startupApDataSize, parseStartupApData },
+    { EFI_FV_SIGNATURE, WHOLE_VALUE, EFI_FV_SIGNATURE_OFFSET, Types::VolumeTemplate, 0,
+      uefiVolumeTemplateSize, parseUefiVolumeTemplate },
     { (UINT32)INTEL_FIT_SIGNATURE, WHOLE_VALUE, 0, Types::IntelFit, 0,
       intelFitSize, parseIntelFit },
     { (UINT32)INTEL_FSP_MANIFEST_SIGNATURE, WHOLE_VALUE, 0, Types::FspManifest, 0,

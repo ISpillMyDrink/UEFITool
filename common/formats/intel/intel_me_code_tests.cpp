@@ -20,7 +20,9 @@
 #include "../../../tests/unit/unit_tests.h"
 #include "../../ffsparser.h"
 #include "../../messages.h"
+#include "../../parsercontext.h"
 #include "../../parserinvariants.h"
+#include "../../records.h"
 #include "../../treemodel.h"
 #include "../../types.h"
 #include "intel_me_code.h"
@@ -28,6 +30,30 @@
 namespace {
 
 TEST_SUITE_BEGIN("intel_me_code");
+
+// Checks that the two entries of the update partition record their hashes of FTPR and NFTP
+static void checkUpdateHashes(const TreeModel & model, const UINT8 lastResult)
+{
+    const std::vector<UModelIndex> partitions = childrenOf(model, model.index(0, 0));
+    REQUIRE(partitions.size() == 3);
+    const std::vector<UModelIndex> entries = childrenOf(model, model.index(0, 0, partitions[0]));
+    size_t count = 0;
+    for (size_t i = 0; i < entries.size(); i++) {
+        const std::vector<INTEGRITY_RECORD> found = integrityOf(model, entries[i]);
+        // The update partition can have a module of its own
+        if (found.empty() || found[0].mechanism != IntegrityMechanisms::MePartitionHash)
+            continue;
+        count++;
+        REQUIRE(found.size() == 1);
+        REQUIRE(count <= 2);
+        CHECK(str(model.name(entries[i])) == "$UDC");
+        const UINT8 result = count == 2 ? lastResult : (UINT8)IntegrityResults::Valid;
+        CHECK(found[0].result == result);
+        CHECK(found[0].offset == model.base(partitions[count]));
+        CHECK(found[0].size == model.fullSize(partitions[count]));
+    }
+    CHECK(count == 2);
+}
 
 TEST_CASE("An ME 6 update image holds the partitions its update partition names, with their hashes checked")
 {
@@ -50,6 +76,7 @@ TEST_CASE("An ME 6 update image holds the partitions its update partition names,
         CHECK(model.fullSize(partitions[i]) == 0x1000);
     }
     CHECK(str(model.info(partitions[1])).find("\nHash: valid\n  Stored hash: ") != std::string::npos);
+    checkUpdateHashes(model, IntegrityResults::Valid);
     CHECK(ParserInvariants(&model).verify(image).empty());
 
     // A partition whose bytes changed says so
@@ -61,6 +88,7 @@ TEST_CASE("An ME 6 update image holds the partitions its update partition names,
     CHECK(str(changedModel.info(childrenOf(changedModel, changedModel.index(0, 0))[2])).find("\nHash: invalid\n")
           != std::string::npos);
     CHECK(hasMessage(changedParser, "NFTP partition hash is invalid"));
+    checkUpdateHashes(changedModel, IntegrityResults::Invalid);
 }
 
 TEST_CASE("An ME 6 update image holds the glue partition its update partition places")
@@ -83,6 +111,38 @@ TEST_CASE("An ME 6 update image holds the glue partition its update partition pl
     FfsParser cutParser(&cutModel);
     (void)cutParser.parse(toBytes(me6UpdateImage(true).substr(0, 0x3400)));
     CHECK(cutModel.subtype(cutModel.index(0, 0)) == Subtypes::UefiImage);
+}
+
+TEST_CASE("The only module of an ME 6 update partition has its first extension right behind its entry")
+{
+    const std::string entry = meModuleEntry("UPDATE", std::string(0x100, 'u'), 0x400, 0x100, 0, 0x60);
+    const std::string plain = me6UpdateImage();
+    // The extensions move by the size of the entry, and the offsets of the partitions count from them
+    std::string image = plain.substr(0, 0x290) + entry + plain.substr(0x290, 0x1000 - 0x290 - entry.size());
+    image += plain.substr(0x1000);
+    LE_UINT32 manifestSize = 0;
+    memcpy(&manifestSize, plain.data() + offsetof(CPD_MANIFEST_HEADER, Size), sizeof(manifestSize));
+    put(image, offsetof(CPD_MANIFEST_HEADER, Size), manifestSize + entry.size() / 4, 4);
+    put(image, offsetof(CPD_MANIFEST_HEADER, Reserved1), 1, 4);
+    for (size_t i = 0; i < 2; i++) {
+        const size_t extension = 0x290 + entry.size() + i * sizeof(ME_UDC_ENTRY);
+        put(image, extension + offsetof(ME_UDC_ENTRY, Offset), 0x1000 * (i + 1) - extension, 4);
+    }
+    image.replace(0x400, 0x100, std::string(0x100, 'u'));
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(toBytes(image)) == U_SUCCESS);
+    const std::vector<UModelIndex> partitions = childrenOf(model, model.index(0, 0));
+    REQUIRE(partitions.size() == 3);
+    const std::vector<std::string> entries = childItems(model, model.index(0, 0, partitions[0]));
+    REQUIRE(entries.size() == 4);
+    CHECK(entries[0] == "UPDATE 290h 60h");
+    CHECK(entries[1] == "$UDC 2F0h 44h");
+    CHECK(entries[2] == "$UDC 334h 44h");
+    CHECK(entries[3] == "$GLT 378h 10h");
+    checkUpdateHashes(model, IntegrityResults::Valid);
+    CHECK(parser.getMessages().empty());
+    CHECK(ParserInvariants(&model).verify(toBytes(image)).empty());
 }
 
 TEST_CASE("An ME 7 update image holds its partitions by the code sizes of their manifests")
@@ -184,6 +244,115 @@ TEST_CASE("A code partition of ME 6 to 10 shows its manifest and modules")
     CHECK(model.uncompressedData(children[4]) == toBytes(unpackedCseModule()));
     CHECK(str(model.info(children[6])).find("Compression algorithm: None\nImage hash: valid\n  Stored hash: ")
           != std::string::npos);
+}
+
+// Checks that an item holds one hash over the bytes given
+static void checkRecordedHash(const TreeModel & model, const UModelIndex & source, const UINT8 mechanism,
+                              const UINT8 result, const UINT32 offset, const UINT32 size)
+{
+    const std::vector<INTEGRITY_RECORD> found = integrityOf(model, source);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].mechanism == mechanism);
+    CHECK(found[0].algorithm == TCG_HASH_ALGORITHM_ID_SHA256);
+    CHECK(found[0].result == result);
+    CHECK(found[0].offset == offset);
+    CHECK(found[0].size == size);
+}
+
+TEST_CASE("A code partition of ME 6 to 10 ends with its last module or the code that its hash covers")
+{
+    const size_t sizes = 0x470;
+    std::string partition = meCodePartition(false);
+    REQUIRE(partition.substr(sizes, 4) == "$MCP");
+    const UINT32 manifestSize = 0x4D8;
+    const struct {
+        UINT32 codeSize;
+        UINT32 huffmanSize; // Of the data behind the chunk table, which ends at 650h
+        UINT32 end;
+    } cases[] = { { 0x900 - manifestSize, 0x100, 0x980 },
+                  { 0xA00 - manifestSize, 0x100, 0xA00 },
+                  { 0x900 - manifestSize, 0x500, 0xB50 } };
+    for (size_t i = 0; i < 3; i++) {
+        CAPTURE(i);
+        put(partition, sizes + offsetof(ME_MCP_EXTENSION, CodeSize), cases[i].codeSize, 4);
+        put(partition, 0x600 + offsetof(ME_CHUNK_TABLE_HEADER, DataSize), cases[i].huffmanSize, 4);
+        TreeModel model;
+        std::vector<std::string> messages;
+        const UModelIndex index = parseMeCodePartition(partition, model, messages);
+        REQUIRE(index.isValid());
+        CHECK(model.fullSize(index) == cases[i].end);
+        CHECK(str(model.info(index)).find("\nReserved size: 1000h (4096)") != std::string::npos);
+    }
+
+    // Without the chunk table, nothing tells where the Huffman modules end
+    partition.replace(0x600, 4, "XXXX");
+    TreeModel model;
+    std::vector<std::string> messages;
+    CHECK(model.fullSize(parseMeCodePartition(partition, model, messages)) == 0x1000);
+}
+
+TEST_CASE("The entries of an ME code partition's manifest record what their hashes cover")
+{
+    // As it is, with a changed byte in the stored module, with LZMA data that doesn't unpack or unpacks to
+    // nothing, with both modules erased, and with another hash of the LZMA module in the manifest
+    std::string partitions[6];
+    for (size_t i = 0; i < 6; i++)
+        partitions[i] = meCodePartition(false);
+    partitions[1][0x910] = 'x';
+    partitions[2].replace(0x750, 0x20, std::string(0x20, 'x'));
+    partitions[3].replace(0x750, 0x20, std::string(0x20, '\0'));
+    partitions[4].replace(0x750, 0x230, std::string(0x230, '\xFF'));
+    partitions[5][0x290 + 2 * 0x60 + offsetof(ME_MODULE_ENTRY, Hash)] ^= 1;
+    const UINT8 valid = IntegrityResults::Valid;
+    const UINT8 invalid = IntegrityResults::Invalid;
+    const UINT8 notVerified = IntegrityResults::NotVerified;
+    const UINT8 packed[] = { valid, valid, notVerified, notVerified, notVerified, invalid };
+    const UINT8 stored[] = { valid, invalid, valid, valid, notVerified, valid };
+    const UINT8 code[] = { valid, invalid, invalid, invalid, invalid, valid };
+    for (size_t i = 0; i < 6; i++) {
+        CAPTURE(i);
+        TreeModel model;
+        std::vector<std::string> messages;
+        const UModelIndex index = parseMeCodePartition(partitions[i], model, messages);
+        REQUIRE(index.isValid());
+        const UINT32 base = model.base(index);
+        const std::vector<UModelIndex> children = childrenOf(model, index);
+        REQUIRE(children.size() == 8);
+        const std::vector<UModelIndex> entries = childrenOf(model, children[0]);
+        REQUIRE(entries.size() == 7);
+        checkRecordedHash(model, entries[2], IntegrityMechanisms::MeModuleHash, packed[i], base + 0x750,
+                          model.fullSize(children[4]));
+        checkRecordedHash(model, entries[3], IntegrityMechanisms::MeModuleHash, stored[i], base + 0x900, 0x80);
+        checkRecordedHash(model, entries[5], IntegrityMechanisms::MePartitionHash, code[i], base + 0x4D8, 0xB28);
+        // The chunks of Huffman modules are mixed, so nothing tells which bytes the hash of one covers
+        CHECK(integrityOf(model, entries[0]).empty());
+        const std::string erased = "\nImage hash: not verified, the module is erased";
+        CHECK((str(model.info(children[6])).find(erased) != std::string::npos) == (i == 4));
+    }
+}
+
+TEST_CASE("The hashes of an ME code partition in decompressed data are verified, but not recorded")
+{
+    TreeModel model;
+    ParserContext context(&model);
+    const UByteArray partition = toBytes(meCodePartition(false));
+    const UByteArray packed = toBytes(std::string(0x100, 'p'));
+    context.reset(packed);
+    const UModelIndex section = model.addItem(0, Types::Section, 0, UString("section"), UString(), UString(),
+                                              UByteArray(), packed, UByteArray(), Fixed);
+    model.setUncompressedData(section, partition);
+    model.setCompressed(section, true);
+    const UModelIndex unpacked = model.addItem(0, Types::MePartition, 0, UString("unpacked"), UString(), UString(),
+                                               UByteArray(), partition, UByteArray(), Movable, section);
+    model.setCompressed(unpacked, true);
+    parseMeCodePartition(context, partition, unpacked);
+    const std::vector<UModelIndex> children = childrenOf(model, unpacked);
+    REQUIRE(children.size() == 8);
+    CHECK(str(model.info(children[6])).find("\nImage hash: valid") != std::string::npos);
+    const std::vector<UModelIndex> entries = childrenOf(model, children[0]);
+    for (size_t i = 0; i < entries.size(); i++)
+        CHECK(integrityOf(model, entries[i]).empty());
+    CHECK(context.messageCount() == 0);
 }
 
 TEST_CASE("A code partition of TXE 1 and 2 shows its modules")

@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -321,13 +322,15 @@ std::string peWithSection()
     return pe;
 }
 
-std::string teSection(const UINT64 imageBase, const UINT16 strippedSize, const UINT32 relocationsSize)
+std::string teSection(const UINT64 imageBase, const UINT16 strippedSize, const UINT32 relocationsSize,
+                      const UINT32 relocationsAddress)
 {
     std::string te(sizeof(EFI_IMAGE_TE_HEADER), '\0');
     put(te, offsetof(EFI_IMAGE_TE_HEADER, Signature), EFI_IMAGE_TE_SIGNATURE, 2);
     put(te, offsetof(EFI_IMAGE_TE_HEADER, Machine), EFI_IMAGE_FILE_MACHINE_I386, 2);
     put(te, offsetof(EFI_IMAGE_TE_HEADER, StrippedSize), strippedSize, 2);
     put(te, offsetof(EFI_IMAGE_TE_HEADER, ImageBase), imageBase, 8);
+    put(te, offsetof(EFI_IMAGE_TE_HEADER, DataDirectory), relocationsAddress, 4);
     put(te, offsetof(EFI_IMAGE_TE_HEADER, DataDirectory) + 4, relocationsSize, 4);
     return ffsSection(EFI_SECTION_TE, te + std::string(16, '\xC3'));
 }
@@ -903,6 +906,75 @@ std::vector<INTEGRITY_RECORD> integrityOf(const TreeModel & model, const UModelI
             integrity.push_back(integrityRecord);
     }
     return integrity;
+}
+
+std::vector<INTEGRITY_RECORD> integrityOf(const TreeModel & model, const UModelIndex & index,
+                                          const UINT8 mechanism)
+{
+    std::vector<INTEGRITY_RECORD> integrity;
+    const std::vector<INTEGRITY_RECORD> all = integrityOf(model, index);
+    for (size_t i = 0; i < all.size(); i++) {
+        if (all[i].mechanism == mechanism)
+            integrity.push_back(all[i]);
+    }
+    return integrity;
+}
+
+static const char* hashAlgorithmName(const UINT16 algorithm)
+{
+    switch (algorithm) {
+        case TCG_HASH_ALGORITHM_ID_SHA256: return "SHA-256";
+        case TCG_HASH_ALGORITHM_ID_SHA384: return "SHA-384";
+        case TCG_HASH_ALGORITHM_ID_SHA512: return "SHA-512";
+        default:                           return "other";
+    }
+}
+
+std::string ownProtections(const TreeModel & model, const UModelIndex & item)
+{
+    static const char* const results[] = { "", "valid", "invalid", "not verified" };
+    const UINT32 base = model.base(item);
+    const std::vector<INTEGRITY_RECORD> covered = integrityOf(model, item);
+    const std::vector<ItemRecord> blocks = model.records(item, RecordKinds::SignatureBlock);
+    std::string lines;
+    for (size_t i = 0; i < covered.size(); i++) {
+        SIGNATURE_BLOCK_RECORD own = { };
+        for (size_t j = 0; j < blocks.size() && own.group != covered[i].group; j++)
+            (void)ByteReader(blocks[j].data).read(0, own);
+        REQUIRE(covered[i].result <= IntegrityResults::NotVerified);
+        const bool isHash = covered[i].mechanism == IntegrityMechanisms::ControllerHash
+            || covered[i].mechanism == IntegrityMechanisms::DescriptorHash
+            || covered[i].mechanism == IntegrityMechanisms::PfrContentHash;
+        const char* kind = isHash ? "hash" : "signature";
+        lines += str(usprintf("%s %s %s %Xh+%Xh", hashAlgorithmName(covered[i].algorithm), kind,
+                              results[covered[i].result], covered[i].offset - base, covered[i].size));
+        if (own.size != 0 && own.group == covered[i].group)
+            lines += str(usprintf(" own %Xh+%Xh", own.offset - base, own.size));
+        lines += "\n";
+    }
+    return lines;
+}
+
+bool isCoveredBySignature(const TreeModel & model, const UModelIndex & index, const UINT32 blockOffset,
+                          const UINT32 blockSize, const UINT8 result)
+{
+    std::set<UINT32> groups;
+    const std::vector<INTEGRITY_RECORD> parts = integrityOf(model, index);
+    for (size_t i = 0; i < parts.size(); i++)
+        groups.insert(parts[i].group);
+    const std::vector<ItemRecord> blocks = model.records(index, RecordKinds::SignatureBlock);
+    for (size_t i = 0; i < blocks.size(); i++) {
+        SIGNATURE_BLOCK_RECORD blockRecord = { };
+        if (!ByteReader(blocks[i].data).read(0, blockRecord)
+            || blockRecord.offset != model.base(index) + blockOffset
+            || blockRecord.size != blockSize
+            || groups.erase(blockRecord.group) != 1)
+            return false;
+    }
+    return !blocks.empty()
+        && groups.empty()
+        && model.coverage(index) == ItemCoverage::Full
+        && model.coverageResult(index) == result;
 }
 
 size_t countIntegrity(const TreeModel & model, const UModelIndex & index)

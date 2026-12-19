@@ -13,7 +13,10 @@
 
 #include "hexviewdialog.h"
 
+#include <QClipboard>
 #include <QDialogButtonBox>
+#include <QMenu>
+#include <QMimeData>
 #include <QPushButton>
 
 #include "../common/basetypes.h"
@@ -22,6 +25,7 @@ HexViewDialog::HexViewDialog(QWidget* parent)
     : QDialog(parent, Qt::WindowTitleHint | Qt::WindowSystemMenuHint | Qt::WindowCloseButtonHint),
       ui(new Ui::HexViewDialog),
       hexView(NULL),
+      searchBar(NULL),
       applyButton(NULL),
       currentType(fullHexView),
       patchEnabled(false)
@@ -30,6 +34,10 @@ HexViewDialog::HexViewDialog(QWidget* parent)
     ui->setupUi(this);
     hexView = new QHexView(this);
     hexView->setReadOnly(true);
+    hexView->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(hexView, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(showCopyMenu(QPoint)));
+    searchBar = new HexSearchBar(hexView, this);
+    ui->layout->addWidget(searchBar);
     ui->layout->addWidget(hexView);
 
     QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Close, this);
@@ -42,6 +50,7 @@ HexViewDialog::HexViewDialog(QWidget* parent)
     connect(hexView->hexDocument(), &QHexDocument::changed, this,
             [this] { applyButton->setEnabled(patchEnabled && hexView->isModified()); });
     ui->layout->addWidget(buttons);
+    hexView->setFocus();
 }
 
 HexViewDialog::~HexViewDialog()
@@ -53,6 +62,32 @@ HexViewDialog::~HexViewDialog()
 void HexViewDialog::setFont(const QFont & font)
 {
     hexView->setFont(font);
+}
+
+// Programs that know bytes on the clipboard get them as they are, the others a text with one character for each
+static void copyBytes(const QByteArray & bytes)
+{
+    QMimeData* const data = new QMimeData();
+    data->setData("application/octet-stream", bytes);
+    data->setText(QString::fromLatin1(bytes.constData(), (int)bytes.size()));
+    QApplication::clipboard()->setMimeData(data);
+}
+
+// Without a selection both entries are gray: a right click doesn't move the cursor, so nothing shows which byte
+// would be copied
+void HexViewDialog::showCopyMenu(const QPoint & position)
+{
+    const bool hasSelection = hexView->hexCursor()->hasSelection();
+    QMenu menu(this);
+    QAction* const copyAsHex = menu.addAction(tr("Copy as hex"));
+    QAction* const copyAsBytes = menu.addAction(tr("Copy as bytes"));
+    copyAsHex->setEnabled(hasSelection);
+    copyAsBytes->setEnabled(hasSelection);
+    const QAction* const chosen = menu.exec(hexView->viewport()->mapToGlobal(position));
+    if (chosen == copyAsHex)
+        hexView->copy(true);
+    else if (chosen == copyAsBytes)
+        copyBytes(hexView->selectedBytes());
 }
 
 void HexViewDialog::setItem(const UModelIndex & index, HexViewType type, const bool allowPatch)
@@ -92,6 +127,7 @@ void HexViewDialog::setItem(const UModelIndex & index, HexViewType type, const b
     dialogTitle += itemText.isEmpty() ? itemName : itemName + " | " + itemText;
     setWindowTitle(dialogTitle);
     hexView->setData(hexdata);
+    hexView->setFont(QApplication::font());
     // setData replaces the bytes and drops the changes, so the button follows the new document
     applyButton->setEnabled(false);
 }

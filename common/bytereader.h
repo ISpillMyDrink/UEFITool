@@ -69,6 +69,13 @@ private:
     struct IsWideInteger
         : std::integral_constant<bool, (std::is_integral<T>::value || std::is_enum<T>::value) && sizeof(T) != 1> {
     };
+    // GCC 16 warns about reading past the shared empty string of QByteArray or UByteArray, though fits()
+    // ensures the read lies in the data. The helpers are inlined into callers, so the warning is silenced here
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#pragma GCC diagnostic ignored "-Wstringop-overread"
+#endif
     template <typename T> static void copy(const char* bytes, T & value, const std::true_type &)
     {
         value = littleEndianValue<T>(reinterpret_cast<const UINT8*>(bytes));
@@ -92,6 +99,9 @@ private:
     {
         memcpy(values, bytes, count * sizeof(T));
     }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
     const UByteArray & data;
 };

@@ -13,6 +13,7 @@
 
 #include "../version.h"
 #include "uefitool.h"
+#include "coveragedelegate.h"
 #include "ui_uefitool.h"
 #include "repairguide.h"
 #include "variableeditordialog.h"
@@ -32,6 +33,7 @@
 #include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHash>
@@ -52,7 +54,6 @@ const int VIRTUAL_SPLITTER_PHYSICAL_WIDTH = 600;
 const int VIRTUAL_SPLITTER_VIRTUAL_WIDTH = 400;
 const int VIRTUAL_SPLITTER_HANDLE_WIDTH = 6;
 const int VIRTUAL_REFRESH_INTERVAL = 300;
-const int TREE_COLUMN_COUNT = 5;
 const int MIN_WINDOW_WIDTH = 1000;
 const int MIN_WINDOW_HEIGHT = 640;
 const int INFO_DOCK_MIN_WIDTH = 240;
@@ -190,22 +191,14 @@ static void countImageItems(const TreeModel* tree, const QModelIndex & index, in
         countImageItems(tree, tree->index(i, 0, index), regions, volumes, files, edits);
 }
 
-static bool hasMarkedAncestor(const TreeModel* tree, const QModelIndex & index)
-{
-    for (QModelIndex current = index; current.isValid(); current = current.parent()) {
-        if (tree->marking(current) != BootGuardMarking::None)
-            return true;
-    }
-    return false;
-}
-
 static void collectProtectedEdits(const TreeModel* tree, const QModelIndex & index, QStringList & names)
 {
     if (!index.isValid())
         return;
     const UINT8 action = tree->action(index);
     const bool editedAction = action == Actions::Replace || action == Actions::Remove || action == Actions::Erase;
-    if (editedAction && hasMarkedAncestor(tree, index) && names.size() < MAX_PROTECTED_EDITS_LISTED) {
+    const bool covered = tree->coverage(index) != ItemCoverage::None;
+    if (editedAction && covered && names.size() < MAX_PROTECTED_EDITS_LISTED) {
         QString name = tree->name(index);
         if (!tree->text(index).isEmpty())
             name += QStringLiteral(" ") + tree->text(index);
@@ -408,7 +401,7 @@ UEFITool::UEFITool(QWidget* parent)
     : QMainWindow(parent),
       ui(new Ui::UEFITool),
       version(tr(PROGRAM_VERSION)),
-      markingEnabled(false),
+      darkMode(false),
       bruteForceRequested(false),
       parsing(false),
       imageEdited(false),
@@ -507,6 +500,7 @@ UEFITool::UEFITool(QWidget* parent)
     virtualRefreshTimer.setInterval(VIRTUAL_REFRESH_INTERVAL);
     connect(&virtualRefreshTimer, SIGNAL(timeout()), this, SLOT(refreshVirtualView()));
 
+    ui->hexViewWidgetContents->layout()->addWidget(new HexSearchBar(&selectedHexView, this));
     ui->hexViewWidgetContents->layout()->addWidget(&selectedHexView);
     dockTimer.setSingleShot(true);
     searchDialog = new SearchDialog(this);
@@ -516,6 +510,12 @@ UEFITool::UEFITool(QWidget* parent)
     goToBaseDialog = new GoToBaseDialog(this);
     findsDelegate = new BruteForceFindsDelegate(this);
     ui->structureTreeView->setItemDelegate(findsDelegate);
+    ui->structureTreeView->setItemDelegateForColumn(TreeColumns::Coverage, new CoverageDelegate(this));
+    ui->structureTreeView->setHeader(new CoverageHeader(*ui->structureTreeView->header(), ui->structureTreeView));
+    if (virtualTreeView) {
+        virtualTreeView->setItemDelegateForColumn(TreeColumns::Coverage, new CoverageDelegate(this));
+        virtualTreeView->setHeader(new CoverageHeader(*virtualTreeView->header(), virtualTreeView));
+    }
     sortOnHeaderClick(ui->bruteForceTableWidget);
 
     // The repair guide is linked from the Help menu and from the tree context menu
@@ -575,7 +575,6 @@ UEFITool::UEFITool(QWidget* parent)
     connect(ui->actionLoadDefaultKeyDatabase, SIGNAL(triggered()), this, SLOT(loadDefaultKeyDatabase()));
     connect(ui->actionExportDiscoveredKeys, SIGNAL(triggered()), this, SLOT(exportDiscoveredKeys()));
     connect(ui->actionGenerateReport, SIGNAL(triggered()), this, SLOT(generateReport()));
-    connect(ui->actionToggleBootGuardMarking, SIGNAL(toggled(bool)), this, SLOT(toggleBootGuardMarking(bool)));
     connect(ui->actionBruteForce, SIGNAL(triggered()), this, SLOT(bruteForceSearch()));
     connect(ui->actionCopyItemName, SIGNAL(triggered()), this, SLOT(copyItemName()));
     connect(ui->actionExpandItemRecursively, SIGNAL(triggered()), this, SLOT(expandItemRecursively()));
@@ -647,6 +646,7 @@ UEFITool::UEFITool(QWidget* parent)
 
     // Initialize non-persistent data
     init();
+    placeCoverageColumn();
 
     // Read stored settings
     readSettings();
@@ -671,6 +671,23 @@ UEFITool::~UEFITool()
     ui->statusBar
         ->deleteLater(); // with QDockWidget on macOS, causing exception EXC_BAD_ACCESS right after (or somewhere in) QMainWindow destructor
     delete ui;
+}
+
+// The icons stand next to the names. The column comes last in the model, and the view keeps its place when an
+// image is opened
+static void placeCoverageIn(QHeaderView* header)
+{
+    header->setMinimumSectionSize(std::min(header->minimumSectionSize(), CoverageDelegate::columnWidth()));
+    header->moveSection(header->visualIndex(TreeColumns::Coverage), 1);
+    header->setSectionResizeMode(TreeColumns::Coverage, QHeaderView::Fixed);
+    header->resizeSection(TreeColumns::Coverage, CoverageDelegate::columnWidth());
+}
+
+void UEFITool::placeCoverageColumn()
+{
+    placeCoverageIn(ui->structureTreeView->header());
+    if (virtualTreeView)
+        placeCoverageIn(virtualTreeView->header());
 }
 
 void UEFITool::init()
@@ -746,7 +763,6 @@ void UEFITool::init()
     virtualModel = new TreeModel();
     virtualParser = new FfsParser(virtualModel);
     virtualParser->setVirtualViews(true);
-    virtualModel->setMarkingEnabled(true);
     virtualSources.clear();
     if (virtualProxy)
         virtualProxy->setSourceModel(virtualModel);
@@ -761,10 +777,6 @@ void UEFITool::init()
     ffsBuilder = new FfsBuilder(model);
     delete ffsReport;
     ffsReport = new FfsReport(model);
-
-    // Set proper marking state
-    model->setMarkingEnabled(markingEnabled);
-    ui->actionToggleBootGuardMarking->setChecked(markingEnabled);
 
     // Connect signals to slots
     connect(ui->structureTreeView->selectionModel(),
@@ -786,7 +798,7 @@ void UEFITool::init()
     QSettings settings("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                        QSettings::NativeFormat);
     if (settings.value("AppsUseLightTheme", 1).toInt() == 0) {
-        model->setMarkingDarkMode(true);
+        darkMode = true;
         QApplication::setStyle(QStyleFactory::create("Fusion"));
         QApplication::setPalette(QApplication::style()->standardPalette());
     }
@@ -794,14 +806,14 @@ void UEFITool::init()
     const QPalette palette = QApplication::palette();
     const QColor & color = palette.color(QPalette::Active, QPalette::Base);
     if (color.lightness() < 127) { // TreeView has dark background
-        model->setMarkingDarkMode(true);
+        darkMode = true;
     }
 #endif // defined Q_OS_WIN
 #else  // QT_VERSION_MINOR >= 5
     // Qt 6.5.0 added proper support for dark UI mode, including detection and notification on mode change
     // It also supposed to work in all OSes, but still requires changing the default style on Windows from Vista to Fusion
     auto styleHints = QGuiApplication::styleHints();
-    model->setMarkingDarkMode(styleHints->colorScheme() == Qt::ColorScheme::Dark);
+    darkMode = styleHints->colorScheme() == Qt::ColorScheme::Dark;
 
 #if defined Q_OS_WIN
     QApplication::setStyle(QStyleFactory::create("Fusion"));
@@ -814,12 +826,12 @@ void UEFITool::init()
 #if QT_VERSION_MAJOR >= 6 && QT_VERSION_MINOR >= 5
 void UEFITool::updateUiForNewColorScheme(Qt::ColorScheme scheme)
 {
-    model->setMarkingDarkMode(scheme == Qt::ColorScheme::Dark);
+    darkMode = scheme == Qt::ColorScheme::Dark;
     QApplication::setPalette(QApplication::style()->standardPalette());
 
     QModelIndex current = ui->structureTreeView->selectionModel()->currentIndex();
-    selectedHexView.setBackground(0, model->headerSize(current),
-                                  model->markingDarkMode() ? Qt::darkGreen : Qt::green);
+    const Qt::GlobalColor headerColor = darkMode ? Qt::darkGreen : Qt::green;
+    selectedHexView.setBackground(0, model->headerSize(current), headerColor);
 }
 #endif
 
@@ -897,8 +909,8 @@ void UEFITool::populateUi(const QModelIndex & current)
 
     // Set Hex view
     selectedHexView.clearMetadata();
-    selectedHexView.setBackground(0, model->headerSize(current),
-                                  model->markingDarkMode() ? Qt::darkGreen : Qt::green);
+    const Qt::GlobalColor headerColor = darkMode ? Qt::darkGreen : Qt::green;
+    selectedHexView.setBackground(0, model->headerSize(current), headerColor);
     selectedHexView.setData(model->full(current));
     enableDock(ui->hexViewDock, true);
 
@@ -1015,7 +1027,6 @@ void UEFITool::refreshVirtualView()
     TreeModel* newModel = new TreeModel();
     FfsParser* newParser = new FfsParser(newModel);
     newParser->setVirtualViews(true);
-    newModel->setMarkingEnabled(true);
 
     delete virtualParser;
     virtualParser = newParser;
@@ -1159,7 +1170,7 @@ void UEFITool::populateVirtualUi(const QModelIndex & current)
     if (hexData.isEmpty())
         hexData = virtualModel->uncompressedData(source);
     selectedHexView.clearMetadata();
-    const QColor headerColor = virtualModel->markingDarkMode() ? Qt::darkGreen : Qt::green;
+    const QColor headerColor = darkMode ? Qt::darkGreen : Qt::green;
     selectedHexView.setBackground(0, virtualModel->headerSize(source), QBrush(headerColor));
     selectedHexView.setData(hexData);
     enableDock(ui->hexViewDock, true);
@@ -2899,12 +2910,6 @@ void UEFITool::clearMessages()
     ui->actionMessagesClear->setEnabled(false);
 }
 
-void UEFITool::toggleBootGuardMarking(bool enabled)
-{
-    model->setMarkingEnabled(enabled);
-    markingEnabled = enabled;
-}
-
 // The search runs as part of a parse, so the image parsed last is parsed again with it, and the next image opened
 // is parsed without it
 void UEFITool::bruteForceSearch()
@@ -3271,27 +3276,25 @@ void UEFITool::readWindowSettings()
     }
 }
 
+// The columns from the name to the subtype keep the widths the user gives them, and the text takes the rest. Until
+// then they have room for this many characters, which fits the GUID of a file in a volume and most other values
+static const int startingCharacters[] = { 46, 9, 16, 13 };
+static const int savedColumns = sizeof(startingCharacters) / sizeof(startingCharacters[0]);
+static const int widthStep = 5; // Starting widths are rounded to a multiple of this many pixels
+
+static QString columnWidthKey(const int column)
+{
+    return QString("tree/columnWidth%1").arg(column);
+}
+
+static QString virtualColumnWidthKey(const int column)
+{
+    return QString("virtualTree/columnWidth%1").arg(column);
+}
+
 void UEFITool::readSettings()
 {
     QSettings settings(this);
-    ui->structureTreeView->setColumnWidth(
-        0, settings.value("tree/columnWidth0", ui->structureTreeView->columnWidth(0)).toInt());
-    ui->structureTreeView->setColumnWidth(
-        1, settings.value("tree/columnWidth1", ui->structureTreeView->columnWidth(1)).toInt());
-    ui->structureTreeView->setColumnWidth(
-        2, settings.value("tree/columnWidth2", ui->structureTreeView->columnWidth(2)).toInt());
-    ui->structureTreeView->setColumnWidth(
-        3, settings.value("tree/columnWidth3", ui->structureTreeView->columnWidth(3)).toInt());
-    ui->structureTreeView->setColumnWidth(
-        4, settings.value("tree/columnWidth4", ui->structureTreeView->columnWidth(4)).toInt());
-    if (virtualTreeView) {
-        const char* virtualWidths[] = { "virtualTree/columnWidth0", "virtualTree/columnWidth1",
-                                        "virtualTree/columnWidth2", "virtualTree/columnWidth3",
-                                        "virtualTree/columnWidth4" };
-        for (int i = 0; i < TREE_COLUMN_COUNT; i++)
-            virtualTreeView->setColumnWidth(
-                i, settings.value(virtualWidths[i], virtualTreeView->columnWidth(i)).toInt());
-    }
     // Docks are locked unless the user unlocked them, so a stray drag can't take one apart from the others
     ui->actionLockDocks->setChecked(settings.value("mainWindow/docksLocked", true).toBool());
     openImageDir = settings.value("paths/openImageDir", ".").toString();
@@ -3331,6 +3334,15 @@ void UEFITool::readSettings()
     hexFont.setStretch(QFont::SemiCondensed);
     selectedHexView.setFont(hexFont);
 
+    const int characterWidth = QFontMetrics(currentFont).averageCharWidth();
+    for (int i = 0; i < savedColumns; i++) {
+        const int steps = qRound(static_cast<double>(startingCharacters[i] * characterWidth) / widthStep);
+        const int startingWidth = steps * widthStep;
+        ui->structureTreeView->setColumnWidth(i, settings.value(columnWidthKey(i), startingWidth).toInt());
+        if (virtualTreeView)
+            virtualTreeView->setColumnWidth(i, settings.value(virtualColumnWidthKey(i), startingWidth).toInt());
+    }
+
     // Update recent files list in menu
     updateRecentFilesMenu();
 }
@@ -3340,17 +3352,10 @@ void UEFITool::writeSettings()
     QSettings settings(this);
     settings.setValue("mainWindow/geometry", saveGeometry());
     settings.setValue("mainWindow/windowState", saveState(4)); // Version 4 dropped the Parser info tab
-    settings.setValue("tree/columnWidth0", ui->structureTreeView->columnWidth(0));
-    settings.setValue("tree/columnWidth1", ui->structureTreeView->columnWidth(1));
-    settings.setValue("tree/columnWidth2", ui->structureTreeView->columnWidth(2));
-    settings.setValue("tree/columnWidth3", ui->structureTreeView->columnWidth(3));
-    settings.setValue("tree/columnWidth4", ui->structureTreeView->columnWidth(4));
-    if (virtualTreeView) {
-        const char* virtualWidths[] = { "virtualTree/columnWidth0", "virtualTree/columnWidth1",
-                                        "virtualTree/columnWidth2", "virtualTree/columnWidth3",
-                                        "virtualTree/columnWidth4" };
-        for (int i = 0; i < TREE_COLUMN_COUNT; i++)
-            settings.setValue(virtualWidths[i], virtualTreeView->columnWidth(i));
+    for (int i = 0; i < savedColumns; i++) {
+        settings.setValue(columnWidthKey(i), ui->structureTreeView->columnWidth(i));
+        if (virtualTreeView)
+            settings.setValue(virtualColumnWidthKey(i), virtualTreeView->columnWidth(i));
     }
     settings.setValue("mainWindow/docksLocked", ui->actionLockDocks->isChecked());
     settings.setValue("mainWindow/fontName", currentFont.family());

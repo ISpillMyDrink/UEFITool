@@ -24,6 +24,8 @@
 
 #include <cstring>
 
+#include "../common/bytereader.h"
+#include "../common/records.h"
 #include "../common/types.h"
 
 namespace {
@@ -60,8 +62,8 @@ const RepairGuideTopic topics[] = {
         "Boot Guard and the FIT",
         "The guide explains that the ME anchors Boot Guard and that the FIT names the microcode, startup ACM, "
         "Key Manifest and Boot Policy. This build parses those entries, checks the IBB and Post-IBB hashes, and "
-        "marks covered items red (IBB), cyan (vendor ranges) and yellow (partly covered); unmarked items are not "
-        "covered by a mechanism it knows.\n"
+        "shows covered items with a coverage icon whose mark tells how much is covered and whether it is valid; "
+        "items without an icon are not covered by a mechanism it knows.\n"
         "Changing a covered item changes bytes that the ACM or the vendor chain measures, so the signature or "
         "hash check will no longer match.",
         "https://github.com/ISpillMyDrink/UEFI-Repair-Guide/wiki/"
@@ -176,13 +178,63 @@ const RepairGuideTopic* repairGuideTopicById(const char* id)
     return NULL;
 }
 
-// Chooses the guide page that matches the selected item. Boot Guard markings win, then the region and store
+// Whether an integrity record is one of the Boot Guard measurements
+static bool isBootGuardMechanism(const UINT8 mechanism)
+{
+    switch (mechanism) {
+        case IntegrityMechanisms::BootGuardIbb:
+        case IntegrityMechanisms::BootGuardPostIbb:
+        case IntegrityMechanisms::BootGuardObb:
+        case IntegrityMechanisms::BootGuardBsis:    return true;
+        default:                                    return false;
+    }
+}
+
+// Whether any Boot Guard range in the tree covers one of the item's places in the image
+static bool hasBootGuardCover(const TreeModel & model, const UModelIndex & item,
+                              const std::vector<std::pair<UINT32, UINT32>> & places)
+{
+    const std::vector<ItemRecord> records = model.records(item, RecordKinds::Integrity);
+    for (size_t i = 0; i < records.size(); i++) {
+        INTEGRITY_RECORD integrity = { };
+        if (!ByteReader(records[i].data).read(0, integrity)
+            || !isBootGuardMechanism(integrity.mechanism)
+            || integrity.size == 0)
+            continue;
+        const UINT64 end = (UINT64)integrity.offset + integrity.size;
+        for (size_t p = 0; p < places.size(); p++) {
+            const UINT64 placeEnd = (UINT64)places[p].first + places[p].second;
+            if (integrity.offset < placeEnd && places[p].first < end)
+                return true;
+        }
+    }
+    for (int i = 0; i < model.rowCount(item); i++) {
+        if (hasBootGuardCover(model, model.index(i, 0, item), places))
+            return true;
+    }
+    return false;
+}
+
+static bool itemCoveredByBootGuard(const TreeModel & model, const UModelIndex & index)
+{
+    if (model.coverage(index) == ItemCoverage::None)
+        return false;
+    UModelIndex placed = index;
+    while (placed.isValid() && !model.inImage(placed))
+        placed = placed.parent();
+    if (!placed.isValid())
+        return false;
+    const std::vector<std::pair<UINT32, UINT32>> places = model.imageRanges(placed);
+    return !places.empty() && hasBootGuardCover(model, model.index(0, 0), places);
+}
+
+// Chooses the guide page that matches the selected item. Boot Guard covered items win, then the region and store
 // types; everything else starts from the update extraction page
 const RepairGuideTopic* repairGuideTopicForItem(const TreeModel & model, const UModelIndex & index)
 {
     if (!index.isValid())
         return repairGuideTopicById("extracting-updates");
-    if (model.marking(index) != BootGuardMarking::None)
+    if (itemCoveredByBootGuard(model, index))
         return repairGuideTopicById("bootguard");
 
     const UINT8 type = model.type(index);

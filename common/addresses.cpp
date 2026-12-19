@@ -26,10 +26,7 @@
 #include "formats/uefi/uefi_file.h"
 #include "formats/uefi/uefi_section.h"
 #include "formats/uefi/uefi_volume.h"
-#include "formats/controllers/microchip_manifest.h"
-#include "formats/hp/hp_range_table.h"
 #include "formats/intel/intel_fit.h"
-#include "formats/intel/intel_pfr.h"
 #include "iteminfo.h"
 #include "formats/uefi/uefi_pe.h"
 #include "records.h"
@@ -94,6 +91,25 @@ static void addFoundReference(ParserContext & context, const UModelIndex & sourc
         (void)context.addReference(source, field, width, value, encoding, purpose);
 }
 
+// The first instruction jumps to the startup code, behind two NOPs or a WBINVD at most
+static void addResetVectorJump(ParserContext & context, const UModelIndex & item, const UINT32 field,
+                               const X86_RESET_VECTOR_DATA & resetVectorData)
+{
+    const UINT8* reset = resetVectorData.ResetVector;
+    const bool skipped = (reset[0] == X86_NOP_OPCODE && reset[1] == X86_NOP_OPCODE)
+        || (reset[0] == X86_TWO_BYTE_OPCODE && reset[1] == X86_WBINVD_OPCODE);
+    const UINT32 jump = skipped ? 2 : 0;
+    UINT8 jumpWidth = 0;
+    if (reset[jump] == X86_JMP_NEAR_OPCODE)
+        jumpWidth = 2;
+    else if (reset[jump] == X86_JMP_SHORT_OPCODE)
+        jumpWidth = 1;
+    const UINT32 distance = jumpWidth == 2 ? reset[jump + 1] | reset[jump + 2] << 8 : reset[jump + 1];
+    if (jumpWidth != 0)
+        addFoundReference(context, item, field + offsetof(X86_RESET_VECTOR_DATA, ResetVector) + jump + 1,
+                          jumpWidth, distance, ReferenceEncodings::RelativeJump, ReferencePurposes::ResetVector);
+}
+
 static USTATUS parseResetVectorData(ParserContext & context, const UModelIndex & vtf)
 {
     TreeModel* model = context.model;
@@ -107,7 +123,6 @@ static USTATUS parseResetVectorData(ParserContext & context, const UModelIndex &
     if ((UINT32)data.size() < sizeof(X86_RESET_VECTOR_DATA)
         || !ByteReader(data).read(data.size() - sizeof(X86_RESET_VECTOR_DATA), resetVectorData))
         return U_SUCCESS;
-    const UINT8* reset = resetVectorData.ResetVector;
     const UINT32 resetField = (UINT32)(data.size() - sizeof(X86_RESET_VECTOR_DATA));
 
     // Add info, after an empty line below the file's own
@@ -123,19 +138,7 @@ static USTATUS parseResetVectorData(ParserContext & context, const UModelIndex &
     info.hex("Boot FV base address", resetVectorData.BootFvBaseAddress, 8);
     model->addInfo(vtf, UString("\n") + info.toString());
 
-    // The first instruction jumps to the startup code, behind two NOPs or a WBINVD at most
-    const bool skipped = (reset[0] == X86_NOP_OPCODE && reset[1] == X86_NOP_OPCODE)
-        || (reset[0] == X86_TWO_BYTE_OPCODE && reset[1] == X86_WBINVD_OPCODE);
-    const UINT32 jump = skipped ? 2 : 0;
-    UINT8 jumpWidth = 0;
-    if (reset[jump] == X86_JMP_NEAR_OPCODE)
-        jumpWidth = 2;
-    else if (reset[jump] == X86_JMP_SHORT_OPCODE)
-        jumpWidth = 1;
-    const UINT32 distance = jumpWidth == 2 ? reset[jump + 1] | reset[jump + 2] << 8 : reset[jump + 1];
-    if (jumpWidth != 0)
-        addFoundReference(context, vtf, resetField + offsetof(X86_RESET_VECTOR_DATA, ResetVector) + jump + 1,
-                          jumpWidth, distance, ReferenceEncodings::RelativeJump, ReferencePurposes::ResetVector);
+    addResetVectorJump(context, vtf, resetField, resetVectorData);
     addFoundReference(context, vtf, resetField + offsetof(X86_RESET_VECTOR_DATA, PeiCoreEntryPoint),
                       sizeof(UINT32), resetVectorData.PeiCoreEntryPoint, ReferenceEncodings::PhysicalAddress,
                       ReferencePurposes::PeiCoreEntryPoint);
@@ -266,7 +269,7 @@ static USTATUS checkImageBases(ParserContext & context, const UModelIndex & inde
                                            teRecord.originalImageBase, teRecord.adjustedImageBase };
                 linked.push_back(base);
             }
-            else if (imageRelocations(model, image) == ImageRelocations::None) {
+            else if (imageRelocations(model, image) != ImageRelocations::Present) {
                 model->addInfoLine(image, UString("Link address: 0h, no relocations"));
             }
             else {
@@ -283,7 +286,10 @@ static USTATUS checkImageBases(ParserContext & context, const UModelIndex & inde
         const UINT32 commonDistance = commonTeDistance(linked, common);
         const bool together = common.images > 1;
         const bool commonSwap = common.swapped == common.images;
-        if (together && commonDistance != 0 && !commonSwap) {
+        // Coreboot copies the volumes of its files to memory and relocates them there, except for those that are
+        // linked for their place
+        const bool copied = model->findParentOfType(volumes[v].first, Types::CbfsFile).isValid();
+        if (together && commonDistance != 0 && !commonSwap && !copied) {
             const size_t total = volumes[v].second.size();
             const UINT32 address = (UINT32)(diff + model->base(volumes[v].first));
             UString images = usprintf("All %u", common.images);
@@ -367,12 +373,71 @@ static void mapIbbLoader(ParserContext & context, const UModelIndex & partition,
     checkImageBases(context, partition, diff);
 }
 
+// The FIT pointer sits right below 4 GB, at the end of the item that ends there
+static void readFitPointer(ParserContext & context, const UModelIndex & item)
+{
+    ImageState & imageState = context.imageState;
+    const UByteArray body = context.model->body(item);
+    if (body.size() < INTEL_FIT_POINTER_OFFSET
+        || !ByteReader(body).read(body.size() - INTEL_FIT_POINTER_OFFSET, imageState.fitPointer))
+        return;
+    imageState.fitPointerSource = item;
+    imageState.fitPointerField = context.model->headerSize(item) + (UINT32)body.size() - INTEL_FIT_POINTER_OFFSET;
+}
+
+// The image's place in the address space is final here, and references by address resolve through it
+static void addAddressMapping(const ParserContext & context, const UModelIndex & index)
+{
+    ADDRESS_MAPPING_RECORD mappingRecord = { };
+    mappingRecord.addressDiff = context.imageState.addressDiff;
+    context.model->addRecord(index, mappingRecord);
+}
+
+static void checkMappedImage(ParserContext & context, const UModelIndex & index)
+{
+    splitExecutableAtFit(context);
+    if (context.nonPiParsing)
+        followIntelFit(context, index);
+
+    // Check protected ranges
+    checkProtectedRanges(context, index);
+
+    // Check TE and PE32 images to have their base where they lie, and pin those that run in place
+    checkImageBases(context, index, context.imageState.addressDiff);
+}
+
+// The boot block of a coreboot image is what ends at 4 GB. A VTF of such an image belongs to an FSP, and that lies
+// where the file system has it
+static void mapBootBlock(ParserContext & context, const UModelIndex & index)
+{
+    TreeModel* model = context.model;
+    ImageState & imageState = context.imageState;
+    const UModelIndex & block = imageState.bootBlock;
+    imageState.addressDiff = 0x100000000ULL - model->base(block) - model->fullSize(block);
+    readFitPointer(context, block);
+    addAddressMapping(context, index);
+    context.addRecoveryPath(block, RecoveryPathReasons::BootBlock);
+
+    const UINT32 field = model->fullSize(block) - sizeof(X86_RESET_VECTOR_DATA);
+    const UByteArray data = model->full(block);
+    X86_RESET_VECTOR_DATA resetVectorData;
+    if (ByteReader(data).read(field, resetVectorData)) {
+        addResetVectorJump(context, block, field, resetVectorData);
+        addFoundReference(context, block, field + offsetof(X86_RESET_VECTOR_DATA, BootFvBaseAddress),
+                          sizeof(UINT32), resetVectorData.BootFvBaseAddress, ReferenceEncodings::PhysicalAddress,
+                          ReferencePurposes::MasterHeader);
+    }
+    checkMappedImage(context, index);
+}
+
 USTATUS performSecondPass(ParserContext & context, const UModelIndex & index)
 {
     TreeModel* model = context.model;
     ImageState & imageState = context.imageState;
     // Sanity check
-    if (!index.isValid() || (!imageState.lastVtf.isValid() && imageState.cutFlashEnd == 0))
+    const bool hasAddresses =
+        imageState.lastVtf.isValid() || imageState.bootBlock.isValid() || imageState.cutFlashEnd != 0;
+    if (!index.isValid() || !hasAddresses)
         return U_INVALID_PARAMETER;
 
     // The CSE of Apollo Lake and Gemini Lake loads the startup code from the flash itself: an IBB loader partition
@@ -388,9 +453,12 @@ USTATUS performSecondPass(ParserContext & context, const UModelIndex & index)
             if (context.deferredReferences[i].second.encoding == ReferenceEncodings::PhysicalAddress)
                 context.deferredReferences[i].second.encoding = ReferenceEncodings::BiosRegionAddress;
         }
-        verifyHpRangeTables(context, index);
-        verifyPfrRootKeys(context, index);
-        verifyControllerManifests(context, index);
+        verifyVendorTables(context, index);
+        return U_SUCCESS;
+    }
+
+    if (imageState.bootBlock.isValid()) {
+        mapBootBlock(context, index);
         return U_SUCCESS;
     }
 
@@ -399,9 +467,7 @@ USTATUS performSecondPass(ParserContext & context, const UModelIndex & index)
     // better, as bytes can be missing anywhere in a dump
     if (imageState.cutFlashEnd != 0 && !lastVtfLeadsToFit(context)) {
         imageState.addressDiff = 0x100000000ULL - imageState.cutFlashEnd;
-        ADDRESS_MAPPING_RECORD mappingRecord = { };
-        mappingRecord.addressDiff = imageState.addressDiff;
-        model->addRecord(index, mappingRecord);
+        addAddressMapping(context, index);
         checkProtectedRanges(context, index);
         checkImageBases(context, index, imageState.addressDiff);
         return U_SUCCESS;
@@ -437,15 +503,9 @@ USTATUS performSecondPass(ParserContext & context, const UModelIndex & index)
         }
     }
 
-    // The FIT pointer sits right below 4 GB, at the end of the last VTF in most images. Some images keep reset
-    // code of their own after the last volume, and there the end of the image is the top of the address space
-    const UByteArray vtfBody = model->body(imageState.lastVtf);
-    if (vtfBody.size() >= INTEL_FIT_POINTER_OFFSET
-        && ByteReader(vtfBody).read(vtfBody.size() - INTEL_FIT_POINTER_OFFSET, imageState.fitPointer)) {
-        imageState.fitPointerSource = imageState.lastVtf;
-        imageState.fitPointerField =
-            model->headerSize(imageState.lastVtf) + (UINT32)vtfBody.size() - INTEL_FIT_POINTER_OFFSET;
-    }
+    // Most images have the FIT pointer at the end of the last VTF. Some keep reset code of their own after the
+    // last volume, and there the end of the image is the top of the address space
+    readFitPointer(context, imageState.lastVtf);
     UINT32 imageEndPointer = 0;
     if (!fitSignatureAt(context, imageState.fitPointer, imageState.addressDiff)
         && context.openedImage.size() >= INTEL_FIT_POINTER_OFFSET
@@ -475,27 +535,14 @@ USTATUS performSecondPass(ParserContext & context, const UModelIndex & index)
         }
     }
 
-    // The image's place in the address space is final here, and references by address resolve through it
-    ADDRESS_MAPPING_RECORD mappingRecord = { };
-    mappingRecord.addressDiff = imageState.addressDiff;
-    model->addRecord(index, mappingRecord);
+    addAddressMapping(context, index);
     // The CPU runs its first instructions from the volume holding the last VTF
     context.addRecoveryPath(model->findParentOfType(imageState.lastVtf, Types::Volume),
                             RecoveryPathReasons::ResetVectorVolume);
 
     // Parse reset vector data
     parseResetVectorData(context, imageState.lastVtf);
-
-    splitExecutableAtFit(context);
-    if (context.nonPiParsing)
-        followIntelFit(context, index);
-
-    // Check protected ranges
-    checkProtectedRanges(context, index);
-
-    // Check TE and PE32 images to have their base where they lie, and pin those that run in place
-    checkImageBases(context, index, imageState.addressDiff);
-
+    checkMappedImage(context, index);
     return U_SUCCESS;
 }
 

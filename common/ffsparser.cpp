@@ -24,17 +24,22 @@
 #include "formats/amd/amd_image.h"
 #include "formats/intel/intel_image.h"
 #include "formats/uefi/uefi_capsule.h"
+#include "formats/amd/amd_psp_signature.h"
 #include "formats/vendor/vendor_update.h"
 #include "formats/controllers/ene_firmware.h"
 #include "formats/dell/dell_hash_table.h"
 #include "formats/dell/dell_sist_block.h"
+#include "formats/dell/dell_volume_hash_table.h"
 #include "formats/hp/hp_boot_block.h"
 #include "formats/hp/hp_copy_table.h"
 #include "formats/hp/hp_signature_page.h"
 #include "formats/insyde/insyde_stored_file.h"
+#include "formats/intel/intel_cpd_hashes.h"
 #include "formats/intel/intel_fsp.h"
 #include "formats/intel/intel_pfr.h"
 #include "formats/intel/intel_ppam.h"
+#include "formats/lenovo/lenovo_obb_digest.h"
+#include "formats/lenovo/lenovo_tcpa_block.h"
 #include "formats/microsoft/microsoft_slic.h"
 #include "formats/uefi/uefi_pcd_database.h"
 #include "formats/uefi/uefi_build_path.h"
@@ -98,17 +103,22 @@ USTATUS FfsParser::parseInternal(const UByteArray & buffer, const UINT8 forcedTy
     else
         result = performForcedFirstPass(buffer, forcedType, root);
     if (result == U_SUCCESS) {
-        // These checks need no addresses, and leave the ranges checked below their own marking
-        verifyDellHashTables(context, root);
+        // These checks need no addresses
+        verifyDellHashTables(context);
         verifyDellSistBlocks(context);
         verifyHpSignaturePages(context, root);
-        verifyHpBootBlocks(context, root);
+        verifyHpBootBlocks(context);
         verifyHpCopies(context);
         verifyInsydeStoredFiles(context);
-        verifyPfrBlocks(context, root);
+        verifyPfrBlocks(context);
         verifySlicMarkers(context);
         verifyIntelPpamManifests(context);
-        if (context.imageState.lastVtf.isValid() || context.imageState.cutFlashEnd != 0) {
+        verifyCseBootPolicies(context);
+        verifyPspSignatures(context);
+        const bool hasAddresses = context.imageState.lastVtf.isValid()
+            || context.imageState.bootBlock.isValid()
+            || context.imageState.cutFlashEnd != 0;
+        if (hasAddresses) {
             progressPhase = ParsePhaseSecondPass;
             (void)reportProgress(ParsePhaseSecondPass, 0, 1);
             result = performSecondPass(context, root);
@@ -120,9 +130,12 @@ USTATUS FfsParser::parseInternal(const UByteArray & buffer, const UINT8 forcedTy
             context.msgError(ImageMessages::VolumeTopFileMissing,
                              UString("Not a single Volume Top File is found, the image may be corrupted"));
         }
-        if (!context.imageState.lastVtf.isValid() && context.imageState.cutFlashEnd == 0)
+        if (!hasAddresses)
             checkUnmappedProtectedRanges(context, root);
         verifyIntelFspManifests(context);
+        verifyDellVolumeHashTables(context);
+        verifyLenovoTcpaBlocks(context);
+        verifyLenovoObbDigests(context);
     }
 
     // The brute-force search goes before the info, so its finds get their offsets and addresses too. Data the
@@ -150,8 +163,12 @@ USTATUS FfsParser::parseInternal(const UByteArray & buffer, const UINT8 forcedTy
         findVolumeCopies(context, root);
 
     // The tree is whole here, brute-force finds included, so an item's place among its parents is final
-    if (root.isValid())
+    if (root.isValid()) {
         addPlacementRecords(context, root);
+        findCoveredItems(context.model, root);
+        reportUncoveredVolumes(context, root);
+        reportWritableExecutables(context);
+    }
 
     addInfoRecursive(context, root);
 

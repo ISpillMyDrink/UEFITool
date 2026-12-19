@@ -13,6 +13,7 @@ macx: QMAKE_MACOSX_DEPLOYMENT_TARGET = 11.0
 
 HEADERS += uefitool.h \
  searchdialog.h \
+ hexsearchbar.h \
  hexviewdialog.h \
  gotobasedialog.h \
  gotoaddressdialog.h \
@@ -21,6 +22,7 @@ HEADERS += uefitool.h \
  hexlineedit.h \
  ffsfinder.h \
  hexspinbox.h \
+ coveragedelegate.h \
  ../common/databases.h \
  ../common/nvramparser.h \
  ../common/hiiparser.h \
@@ -53,10 +55,12 @@ HEADERS += uefitool.h \
  ../common/formats/amd/amd_microcode.h \
  ../common/formats/amd/amd_psp_directory.h \
  ../common/formats/amd/amd_psp_file.h \
+ ../common/formats/amd/amd_psp_signature.h \
  ../common/formats/ami/ami_capsule_header.h \
  ../common/formats/ami/ami_dmi_store.h \
  ../common/formats/ami/ami_firmware_id.h \
  ../common/formats/ami/ami_hash_file.h \
+ ../common/formats/ami/ami_hashed_rom_layout.h \
  ../common/formats/ami/ami_microcode_table.h \
  ../common/formats/ami/ami_nvar.h \
  ../common/formats/ami/ami_rom_layout.h \
@@ -64,6 +68,9 @@ HEADERS += uefitool.h \
  ../common/formats/apple/apple_sysf.h \
  ../common/formats/asus/asus_backup_store.h \
  ../common/formats/asus/asus_controller_firmware.h \
+ ../common/formats/coreboot/coreboot_archive.h \
+ ../common/formats/coreboot/coreboot_cbfs.h \
+ ../common/formats/coreboot/coreboot_flash_map.h \
  ../common/formats/controllers/controller_firmware.h \
  ../common/formats/controllers/cypress_firmware.h \
  ../common/formats/controllers/ene_firmware.h \
@@ -82,12 +89,14 @@ HEADERS += uefitool.h \
  ../common/formats/dell/dell_record_table.h \
  ../common/formats/dell/dell_signature.h \
  ../common/formats/dell/dell_sist_block.h \
+ ../common/formats/dell/dell_volume_hash_table.h \
  ../common/formats/dell/dell_wlan_firmware.h \
  ../common/formats/fujitsu/fujitsu_packed.h \
  ../common/formats/hp/hp_boot_block.h \
  ../common/formats/hp/hp_controller_firmware.h \
  ../common/formats/hp/hp_copy_table.h \
  ../common/formats/hp/hp_flash_log.h \
+ ../common/formats/hp/hp_hash_table.h \
  ../common/formats/hp/hp_range_table.h \
  ../common/formats/hp/hp_rom_layout.h \
  ../common/formats/hp/hp_signature.h \
@@ -108,6 +117,7 @@ HEADERS += uefitool.h \
  ../common/formats/intel/intel_bios_info.h \
  ../common/formats/intel/intel_boot_guard.h \
  ../common/formats/intel/intel_cpd.h \
+ ../common/formats/intel/intel_cpd_hashes.h \
  ../common/formats/intel/intel_bpdt.h \
  ../common/formats/intel/intel_cse_extension.h \
  ../common/formats/intel/intel_fit.h \
@@ -133,11 +143,14 @@ HEADERS += uefitool.h \
  ../common/formats/lenovo/lenovo_area_table.h \
  ../common/formats/lenovo/lenovo_flash_map.h \
  ../common/formats/lenovo/lenovo_lenv.h \
+ ../common/formats/lenovo/lenovo_obb_digest.h \
+ ../common/formats/lenovo/lenovo_tcpa_block.h \
  ../common/formats/lenovo/lenovo_vpd.h \
  ../common/formats/microsoft/microsoft_region_list.h \
  ../common/formats/microsoft/microsoft_slic.h \
  ../common/formats/misc/fasr_manifest.h \
  ../common/formats/misc/pictures.h \
+ ../common/formats/misc/sounds.h \
  ../common/formats/misc/smbios_table.h \
  ../common/formats/msi/msi_data.h \
  ../common/formats/phoenix/phoenix_cmdb.h \
@@ -163,6 +176,7 @@ HEADERS += uefitool.h \
  ../common/formats/uefi/uefi_package_offsets.h \
  ../common/formats/uefi/uefi_pcd_database.h \
  ../common/formats/uefi/uefi_startup_ap.h \
+ ../common/formats/uefi/uefi_volume_template.h \
  ../common/formats/uefi/uefi_volume.h \
  ../common/formats/uefi/uefi_section.h \
  ../common/formats/uefi/uefi_file.h \
@@ -174,6 +188,7 @@ HEADERS += uefitool.h \
  ../common/third-party/LZMA/LzmaCompress.h \
  ../common/third-party/LZMA/LzmaDecompress.h \
  ../common/compression/intel_split_code.h \
+ ../common/compression/lz4.h \
  ../common/compression/tiano.h \
  ../common/ustring.h \
  ../common/ubytearray.h \
@@ -210,12 +225,14 @@ HEADERS += uefitool.h \
 SOURCES += uefitool_main.cpp \
  uefitool.cpp \
  searchdialog.cpp \
+ hexsearchbar.cpp \
  hexviewdialog.cpp \
  hexlineedit.cpp \
  ffsfinder.cpp \
  hexspinbox.cpp \
  variableeditordialog.cpp \
  repairguide.cpp \
+ coveragedelegate.cpp \
  ../common/databases.cpp \
  ../common/nvramparser.cpp \
  ../common/addresses.cpp \
@@ -240,10 +257,12 @@ SOURCES += uefitool_main.cpp \
  ../common/formats/amd/amd_microcode.cpp \
  ../common/formats/amd/amd_psp_directory.cpp \
  ../common/formats/amd/amd_psp_file.cpp \
+ ../common/formats/amd/amd_psp_signature.cpp \
  ../common/formats/ami/ami_capsule_header.cpp \
  ../common/formats/ami/ami_dmi_store.cpp \
  ../common/formats/ami/ami_firmware_id.cpp \
  ../common/formats/ami/ami_hash_file.cpp \
+ ../common/formats/ami/ami_hashed_rom_layout.cpp \
  ../common/formats/ami/ami_microcode_table.cpp \
  ../common/formats/ami/ami_nvar.cpp \
  ../common/formats/ami/ami_rom_layout.cpp \
@@ -251,6 +270,9 @@ SOURCES += uefitool_main.cpp \
  ../common/formats/apple/apple_sysf.cpp \
  ../common/formats/asus/asus_backup_store.cpp \
  ../common/formats/asus/asus_controller_firmware.cpp \
+ ../common/formats/coreboot/coreboot_archive.cpp \
+ ../common/formats/coreboot/coreboot_cbfs.cpp \
+ ../common/formats/coreboot/coreboot_flash_map.cpp \
  ../common/formats/controllers/controller_firmware.cpp \
  ../common/formats/controllers/cypress_firmware.cpp \
  ../common/formats/controllers/ene_firmware.cpp \
@@ -269,12 +291,14 @@ SOURCES += uefitool_main.cpp \
  ../common/formats/dell/dell_record_table.cpp \
  ../common/formats/dell/dell_signature.cpp \
  ../common/formats/dell/dell_sist_block.cpp \
+ ../common/formats/dell/dell_volume_hash_table.cpp \
  ../common/formats/dell/dell_wlan_firmware.cpp \
  ../common/formats/fujitsu/fujitsu_packed.cpp \
  ../common/formats/hp/hp_boot_block.cpp \
  ../common/formats/hp/hp_controller_firmware.cpp \
  ../common/formats/hp/hp_copy_table.cpp \
  ../common/formats/hp/hp_flash_log.cpp \
+ ../common/formats/hp/hp_hash_table.cpp \
  ../common/formats/hp/hp_range_table.cpp \
  ../common/formats/hp/hp_rom_layout.cpp \
  ../common/formats/hp/hp_signature.cpp \
@@ -295,6 +319,7 @@ SOURCES += uefitool_main.cpp \
  ../common/formats/intel/intel_bios_info.cpp \
  ../common/formats/intel/intel_boot_guard.cpp \
  ../common/formats/intel/intel_cpd.cpp \
+ ../common/formats/intel/intel_cpd_hashes.cpp \
  ../common/formats/intel/intel_bpdt.cpp \
  ../common/formats/intel/intel_cse_extension.cpp \
  ../common/formats/intel/intel_fit.cpp \
@@ -320,11 +345,14 @@ SOURCES += uefitool_main.cpp \
  ../common/formats/lenovo/lenovo_area_table.cpp \
  ../common/formats/lenovo/lenovo_flash_map.cpp \
  ../common/formats/lenovo/lenovo_lenv.cpp \
+ ../common/formats/lenovo/lenovo_obb_digest.cpp \
+ ../common/formats/lenovo/lenovo_tcpa_block.cpp \
  ../common/formats/lenovo/lenovo_vpd.cpp \
  ../common/formats/microsoft/microsoft_region_list.cpp \
  ../common/formats/microsoft/microsoft_slic.cpp \
  ../common/formats/misc/fasr_manifest.cpp \
  ../common/formats/misc/pictures.cpp \
+ ../common/formats/misc/sounds.cpp \
  ../common/formats/misc/smbios_table.cpp \
  ../common/formats/msi/msi_data.cpp \
  ../common/formats/phoenix/phoenix_cmdb.cpp \
@@ -350,6 +378,7 @@ SOURCES += uefitool_main.cpp \
  ../common/formats/uefi/uefi_package_offsets.cpp \
  ../common/formats/uefi/uefi_pcd_database.cpp \
  ../common/formats/uefi/uefi_startup_ap.cpp \
+ ../common/formats/uefi/uefi_volume_template.cpp \
  ../common/formats/uefi/uefi_volume.cpp \
  ../common/formats/uefi/uefi_section.cpp \
  ../common/formats/uefi/uefi_file.cpp \
@@ -401,6 +430,7 @@ SOURCES += uefitool_main.cpp \
  ../common/third-party/LZMA/SDK/C/LzmaDec.c \
  ../common/third-party/LZMA/SDK/C/LzmaEnc.c \
  ../common/compression/intel_split_code.cpp \
+ ../common/compression/lz4.cpp \
  ../common/compression/tiano.cpp \
  ../common/ustring.cpp \
  ../common/crypto/sha1.c \

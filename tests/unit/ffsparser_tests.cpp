@@ -421,7 +421,7 @@ TEST_CASE("A TE image that runs in place is pinned with its relocations")
     CHECK(pins[0].detail == ImageRelocations::Present);
 
     REQUIRE(model.record(elsewhere, relocationsRecord));
-    CHECK(relocationsRecord.relocations == ImageRelocations::None);
+    CHECK(relocationsRecord.relocations == ImageRelocations::Stripped);
     CHECK(pinsOfReason(model, elsewhere, PinReasons::RunsInPlace).empty());
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
@@ -1851,7 +1851,7 @@ TEST_CASE("A Boot Guard manifest stays with its file outside a volume, which the
         parser.setBruteForce(bruteForce);
         REQUIRE(parser.parse(image) == U_SUCCESS);
         CHECK(countItems(model, Types::File) == countItems(normalModel, Types::File) + (valid && bruteForce));
-        REQUIRE(countItems(model, Types::BootGuardKeyManifest) == (!valid || bruteForce));
+        REQUIRE(countItems(model, Types::BootGuardKeyManifest) == (int)(!valid || bruteForce));
         if (valid && bruteForce) {
             const UModelIndex found = firstItem(model, Types::BootGuardKeyManifest).parent();
             CHECK(model.type(found) == Types::File);
@@ -2050,6 +2050,41 @@ static bool reportHas(const std::vector<UString> & report, const std::string & t
         if (str(report[i]).find(text) != std::string::npos)
             return true;
     return false;
+}
+
+TEST_CASE("The report tells in words what hashes and signatures cover of each item")
+{
+    const struct {
+        UINT8 coverage;
+        UINT8 result;
+        UINT8 kind;
+        std::string words;
+    } cases[] = {
+        { ItemCoverage::None, 0, 0, "                              " },
+        { ItemCoverage::Full, IntegrityResults::Valid, CoverageKinds::Signature,
+          "Full, signed, valid           " },
+        { ItemCoverage::Partial, IntegrityResults::Invalid, CoverageKinds::Hash,
+          "Partial, hashed, invalid      " },
+        { ItemCoverage::Partial, IntegrityResults::NotVerified, CoverageKinds::Signature,
+          "Partial, signed, not verified " },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CAPTURE(i);
+        TreeModel model;
+        const UModelIndex image =
+            model.addItem(0, Types::Image, Subtypes::UefiImage, UString("UEFI image"), UString(), UString(),
+                          UByteArray(), toBytes("123456789"), UByteArray(), Fixed);
+        model.setCoverage(image, cases[i].coverage, cases[i].result, cases[i].kind);
+        const std::vector<UString> report = FfsReport(&model).generate();
+        REQUIRE(report.size() == 2);
+        CHECK(str(report[0])
+              == "        Type         |        Subtype        |   Base   |   Size   |  CRC32   |"
+                 "           Coverage            |   Name ");
+        CHECK(str(report[1])
+              == " Image               | UEFI                  | 00000000 | 00000009 | CBF43926 | "
+                  + cases[i].words
+                  + "|  UEFI image");
+    }
 }
 
 TEST_CASE("The report lists brute-force finds after the tree, with the item each was found in")

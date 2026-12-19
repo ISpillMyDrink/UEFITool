@@ -274,6 +274,20 @@
     <property name="title">
      <string>&amp;File</string>
     </property>
+    <widget class="QMenu" name="menuDatabases">
+     <property name="title">
+      <string>&amp;Databases</string>
+     </property>
+     <addaction name="actionLoadGuidDatabase"/>
+     <addaction name="actionLoadDefaultGuidDatabase"/>
+     <addaction name="actionUnloadGuidDatabase"/>
+     <addaction name="actionExportDiscoveredGuids"/>
+     <addaction name="separator"/>
+     <addaction name="actionLoadKeyDatabase"/>
+     <addaction name="actionLoadDefaultKeyDatabase"/>
+     <addaction name="actionUnloadKeyDatabase"/>
+     <addaction name="actionExportDiscoveredKeys"/>
+    </widget>
     <addaction name="actionOpenImageFile"/>
     <addaction name="actionOpenImageFileInNewWindow"/>
     <addaction name="actionSaveImageFile"/>
@@ -283,15 +297,7 @@
     <addaction name="actionIdentityInfo"/>
     <addaction name="actionCompareImages"/>
     <addaction name="separator"/>
-    <addaction name="actionLoadGuidDatabase"/>
-    <addaction name="actionLoadDefaultGuidDatabase"/>
-    <addaction name="actionUnloadGuidDatabase"/>
-    <addaction name="actionExportDiscoveredGuids"/>
-    <addaction name="separator"/>
-    <addaction name="actionLoadKeyDatabase"/>
-    <addaction name="actionLoadDefaultKeyDatabase"/>
-    <addaction name="actionUnloadKeyDatabase"/>
-    <addaction name="actionExportDiscoveredKeys"/>
+    <addaction name="menuDatabases"/>
     <addaction name="separator"/>
     <addaction name="actionClearRecentlyOpenedFilesList"/>
     <addaction name="separator"/>
@@ -571,8 +577,6 @@
     <property name="title">
      <string>&amp;View</string>
     </property>
-    <addaction name="actionToggleBootGuardMarking"/>
-    <addaction name="separator"/>
     <addaction name="actionResetDocks"/>
     <addaction name="actionLockDocks"/>
     <addaction name="separator"/>
@@ -873,23 +877,6 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+Shift+G</string>
-   </property>
-  </action>
-  <action name="actionToggleBootGuardMarking">
-   <property name="checkable">
-    <bool>true</bool>
-   </property>
-   <property name="enabled">
-    <bool>false</bool>
-   </property>
-   <property name="visible">
-    <bool>false</bool>
-   </property>
-   <property name="text">
-    <string>BootGuard &amp;markings</string>
-   </property>
-   <property name="shortcut">
-    <string>Ctrl+Shift+B</string>
    </property>
   </action>
   <action name="actionBruteForce">

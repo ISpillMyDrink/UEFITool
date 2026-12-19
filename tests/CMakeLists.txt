@@ -184,6 +184,7 @@ ADD_EXECUTABLE(uefitool_unit_tests unit/unit_main.cpp unit/image_helpers.cpp
                unit/ffsreport_tests.cpp
                unit/parseas_tests.cpp
                ${COMMON}/compression/intel_split_code_tests.cpp
+               ${COMMON}/compression/lz4_tests.cpp
                ${COMMON}/compression/tiano_tests.cpp
                ${COMMON}/formats/absolute/absolute_agent_tests.cpp
                ${COMMON}/formats/amd/amd_chipset_firmware_tests.cpp
@@ -192,10 +193,12 @@ ADD_EXECUTABLE(uefitool_unit_tests unit/unit_main.cpp unit/image_helpers.cpp
                ${COMMON}/formats/amd/amd_microcode_tests.cpp
                ${COMMON}/formats/amd/amd_psp_directory_tests.cpp
                ${COMMON}/formats/amd/amd_psp_file_tests.cpp
+               ${COMMON}/formats/amd/amd_psp_signature_tests.cpp
                ${COMMON}/formats/ami/ami_capsule_header_tests.cpp
                ${COMMON}/formats/ami/ami_dmi_store_tests.cpp
                ${COMMON}/formats/ami/ami_firmware_id_tests.cpp
                ${COMMON}/formats/ami/ami_hash_file_tests.cpp
+               ${COMMON}/formats/ami/ami_hashed_rom_layout_tests.cpp
                ${COMMON}/formats/ami/ami_microcode_table_tests.cpp
                ${COMMON}/formats/ami/ami_nvar_tests.cpp
                ${COMMON}/formats/ami/ami_rom_layout_tests.cpp
@@ -203,6 +206,9 @@ ADD_EXECUTABLE(uefitool_unit_tests unit/unit_main.cpp unit/image_helpers.cpp
                ${COMMON}/formats/apple/apple_sysf_tests.cpp
                ${COMMON}/formats/asus/asus_backup_store_tests.cpp
                ${COMMON}/formats/asus/asus_controller_firmware_tests.cpp
+               ${COMMON}/formats/coreboot/coreboot_archive_tests.cpp
+               ${COMMON}/formats/coreboot/coreboot_cbfs_tests.cpp
+               ${COMMON}/formats/coreboot/coreboot_flash_map_tests.cpp
                ${COMMON}/formats/controllers/controller_firmware_tests.cpp
                ${COMMON}/formats/controllers/cypress_firmware_tests.cpp
                ${COMMON}/formats/controllers/ene_firmware_tests.cpp
@@ -221,12 +227,14 @@ ADD_EXECUTABLE(uefitool_unit_tests unit/unit_main.cpp unit/image_helpers.cpp
                ${COMMON}/formats/dell/dell_record_table_tests.cpp
                ${COMMON}/formats/dell/dell_signature_tests.cpp
                ${COMMON}/formats/dell/dell_sist_block_tests.cpp
+               ${COMMON}/formats/dell/dell_volume_hash_table_tests.cpp
                ${COMMON}/formats/dell/dell_wlan_firmware_tests.cpp
                ${COMMON}/formats/fujitsu/fujitsu_packed_tests.cpp
                ${COMMON}/formats/hp/hp_boot_block_tests.cpp
                ${COMMON}/formats/hp/hp_controller_firmware_tests.cpp
                ${COMMON}/formats/hp/hp_copy_table_tests.cpp
                ${COMMON}/formats/hp/hp_flash_log_tests.cpp
+               ${COMMON}/formats/hp/hp_hash_table_tests.cpp
                ${COMMON}/formats/hp/hp_range_table_tests.cpp
                ${COMMON}/formats/hp/hp_rom_layout_tests.cpp
                ${COMMON}/formats/hp/hp_signature_page_tests.cpp
@@ -247,6 +255,7 @@ ADD_EXECUTABLE(uefitool_unit_tests unit/unit_main.cpp unit/image_helpers.cpp
                ${COMMON}/formats/intel/intel_bios_info_tests.cpp
                ${COMMON}/formats/intel/intel_boot_guard_tests.cpp
                ${COMMON}/formats/intel/intel_cpd_tests.cpp
+               ${COMMON}/formats/intel/intel_cpd_hashes_tests.cpp
                ${COMMON}/formats/intel/intel_bpdt_tests.cpp
                ${COMMON}/formats/intel/intel_cse_extension_tests.cpp
                ${COMMON}/formats/intel/intel_fit_tests.cpp
@@ -272,11 +281,14 @@ ADD_EXECUTABLE(uefitool_unit_tests unit/unit_main.cpp unit/image_helpers.cpp
                ${COMMON}/formats/lenovo/lenovo_area_table_tests.cpp
                ${COMMON}/formats/lenovo/lenovo_flash_map_tests.cpp
                ${COMMON}/formats/lenovo/lenovo_lenv_tests.cpp
+               ${COMMON}/formats/lenovo/lenovo_obb_digest_tests.cpp
+               ${COMMON}/formats/lenovo/lenovo_tcpa_block_tests.cpp
                ${COMMON}/formats/lenovo/lenovo_vpd_tests.cpp
                ${COMMON}/formats/microsoft/microsoft_region_list_tests.cpp
                ${COMMON}/formats/microsoft/microsoft_slic_tests.cpp
                ${COMMON}/formats/misc/fasr_manifest_tests.cpp
                ${COMMON}/formats/misc/pictures_tests.cpp
+               ${COMMON}/formats/misc/sounds_tests.cpp
                ${COMMON}/formats/misc/smbios_table_tests.cpp
                ${COMMON}/formats/msi/msi_data_tests.cpp
                ${COMMON}/formats/phoenix/phoenix_cmdb_tests.cpp
@@ -302,6 +314,7 @@ ADD_EXECUTABLE(uefitool_unit_tests unit/unit_main.cpp unit/image_helpers.cpp
                ${COMMON}/formats/uefi/uefi_package_offsets_tests.cpp
                ${COMMON}/formats/uefi/uefi_pcd_database_tests.cpp
                ${COMMON}/formats/uefi/uefi_startup_ap_tests.cpp
+               ${COMMON}/formats/uefi/uefi_volume_template_tests.cpp
                ${COMMON}/formats/uefi/uefi_volume_tests.cpp
                ${COMMON}/formats/uefi/uefi_section_tests.cpp
                ${COMMON}/formats/uefi/uefi_file_tests.cpp

@@ -39,18 +39,23 @@ struct ParserContext;
 #define AMD_PSP_SIGNATURE_SIZE_RSA4096 0x200
 
 // The known fields of the header of a PSP file. The signed size counts from the end of the header
+// Some older files have another number in the field, and aren't encrypted
+#define AMD_PSP_FILE_ENCRYPTED 1
+
 typedef struct AMD_PSP_FILE_HEADER_ {
     UINT8 Unknown[16];
     LE_UINT32 Signature;
     LE_UINT32 SignedSize;
-    UINT8 Unknown2[24];
+    LE_UINT32 Encrypted;
+    UINT8 Unknown2[20];
     LE_UINT32 Signed;
     LE_UINT32 SignatureType;
     UINT8 KeyId[16];
     LE_UINT32 Compressed;
     LE_UINT32 Unknown3;
     LE_UINT32 UncompressedSize;
-    UINT8 Unknown4[24];
+    LE_UINT32 CompressedSize;
+    UINT8 Unknown4[20];
     LE_UINT32 SizeInFlash;
 } AMD_PSP_FILE_HEADER;
 
@@ -73,6 +78,8 @@ typedef struct AMD_PSP_FILE_PART_ {
 // Restore previous packing rules
 #pragma pack(pop)
 
+// The size of a compressed BIOS binary in the flash, by its header. Its directory entry states the unpacked size
+UINT32 compressedBiosSize(const ByteReader & reader, const UINT32 offset, const UINT32 unpackedSize);
 USTATUS decompressBios(const UByteArray & fileImage, UByteArray & decompressed);
 void pspAddListedFiles(ParserContext & context, const UByteArray & amdImage, const UModelIndex & index);
 USTATUS pspAddFile(ParserContext & context, const UByteArray & amdImage, const PSP_FILE_ITEM & file,

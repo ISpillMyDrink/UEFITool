@@ -41,11 +41,11 @@ void ParserContext::reset(const UByteArray & image)
     verifiedManifests = 0;
     protectedRanges.clear();
     ibbHashes.clear();
-    markedProtectedRanges.clear();
     deferredReferences.clear();
     builtModules.clear();
     integrityGroups = 0;
     integrityRefusedSources.clear();
+    unrecordedRanges.clear();
     bruteForceImageBodies.clear();
     bruteForceFileFacts.clear();
     bruteForceImages.clear();
@@ -97,6 +97,17 @@ bool ParserContext::mayUnpack(const UModelIndex & index)
     const bool allowed = unpackedBlocks < MAX_UNPACKED_BLOCKS;
     unpackedBlocks++;
     return allowed;
+}
+
+bool ParserContext::mayUnpack(const UModelIndex & index, const UINT64 unpackedSize)
+{
+    if (takeHashingBudget(unpackedSize))
+        return true;
+    if (!unpackingStopped)
+        msgWarning(RawAreaMessages::TooMuchUnpackedData,
+                   UString("Packed data unpacks to too much, the rest isn't searched"), index);
+    unpackingStopped = true;
+    return false;
 }
 
 void ParserContext::setUnpackedData(const UModelIndex & index, const UByteArray & unpacked)
@@ -271,6 +282,30 @@ static UString integrityMechanismName(const UINT8 mechanism)
         case IntegrityMechanisms::MeManifestXmss:       return UString("ME manifest XMSS signature");
         case IntegrityMechanisms::AptioSignature:       return UString("Aptio capsule signature");
         case IntegrityMechanisms::AptioRootSignature:   return UString("Aptio capsule root signature");
+        case IntegrityMechanisms::MeModuleHash:         return UString("ME module hash");
+        case IntegrityMechanisms::MePartitionHash:      return UString("ME partition hash");
+        case IntegrityMechanisms::HpTableSignature:     return UString("HP range table signature");
+        case IntegrityMechanisms::DellSignature:        return UString("Dell signature");
+        case IntegrityMechanisms::ControllerHash:       return UString("Controller firmware hash");
+        case IntegrityMechanisms::ControllerSignature:  return UString("Controller firmware signature");
+        case IntegrityMechanisms::SlicSignature:        return UString("SLIC marker signature");
+        case IntegrityMechanisms::FasrSignature:        return UString("FASR manifest signature");
+        case IntegrityMechanisms::SectionSignature:     return UString("Section signature");
+        case IntegrityMechanisms::DescriptorHash:       return UString("Descriptor hash");
+        case IntegrityMechanisms::PfrContentHash:       return UString("Intel PFR block content hash");
+        case IntegrityMechanisms::PfrSignature:         return UString("Intel PFR block signature");
+        case IntegrityMechanisms::InsydeCapsuleHash:    return UString("Insyde recovery capsule hash");
+        case IntegrityMechanisms::CseBootPolicyHash:    return UString("CSE boot policy hash");
+        case IntegrityMechanisms::PspSignature:         return UString("PSP file signature");
+        case IntegrityMechanisms::PspKeySignature:      return UString("PSP key signature");
+        case IntegrityMechanisms::PspBiosSignature:     return UString("PSP BIOS signature");
+        case IntegrityMechanisms::CbfsFileHash:         return UString("CBFS file hash");
+        case IntegrityMechanisms::HpHashTable:          return UString("HP flash hash table");
+        case IntegrityMechanisms::AmiHashedRomLayout:   return UString("AMI hashed ROM layout");
+        case IntegrityMechanisms::LenovoTcpaBlock:      return UString("Lenovo TCPA block");
+        case IntegrityMechanisms::LenovoObbDigest:      return UString("Lenovo OBB digest");
+        case IntegrityMechanisms::BootGuardBsis:        return UString("Boot Guard BSIS");
+        case IntegrityMechanisms::DellVolumeHash:       return UString("Dell volume");
     }
     return usprintf("mechanism %u", (UINT32)mechanism);
 }
@@ -278,9 +313,12 @@ static UString integrityMechanismName(const UINT8 mechanism)
 void ParserContext::addIntegrity(const UModelIndex & source, const UINT8 mechanism, const UINT16 algorithm,
                                  const UINT8 result, const UINT32 group, const UINT32 offset, const UINT32 size)
 {
-    if (!source.isValid())
+    // A hash of no bytes covers nothing. Only the one of the OBB has a record without bytes, as the Boot Guard
+    // policy doesn't name them
+    if (!source.isValid() || (size == 0 && mechanism != IntegrityMechanisms::BootGuardObb))
         return;
     if (!model->inImage(source)) {
+        unrecordedRanges.push_back(std::make_pair((UINT64)offset, (UINT64)offset + size));
         if (integrityRefusedSources.insert(source.internalPointer()).second)
             msgInfo(ImageMessages::HashInDecompressedData,
                     UString("The ")
@@ -299,6 +337,29 @@ void ParserContext::addIntegrity(const UModelIndex & source, const UINT8 mechani
     (void)addRecord(source, integrityRecord);
 }
 
+void ParserContext::addOwnProtection(const UModelIndex & item, const ItemProtection & protection)
+{
+    if (!item.isValid() || !model->inImage(item) || protection.covered.size == 0)
+        return;
+    const UINT32 base = model->base(item);
+    const UINT32 ownStart = base + protection.own.offset;
+    integrityGroups++;
+    addIntegrity(item, protection.mechanism, protection.algorithm, protection.result, integrityGroups,
+                 base + protection.covered.offset, protection.covered.size);
+    addSignatureBlock(item, ownStart, ownStart + protection.own.size);
+}
+
+void ParserContext::addSignatureBlock(const UModelIndex & source, const UINT32 start, const UINT32 end)
+{
+    if (!source.isValid() || !model->inImage(source) || start >= end)
+        return;
+    SIGNATURE_BLOCK_RECORD blockRecord = { };
+    blockRecord.offset = start;
+    blockRecord.size = end - start;
+    blockRecord.group = integrityGroups;
+    (void)addRecord(source, blockRecord);
+}
+
 // The address of an item's first byte: by the mapping of the IBB loader partition it lies in, the AMD bank, or the
 // whole image. A loader maps nothing behind it, and the address is 4 GB or above where none is known
 UINT64 ParserContext::itemAddress(const UModelIndex & index) const
@@ -314,60 +375,6 @@ UINT64 ParserContext::itemAddress(const UModelIndex & index) const
         address = imageState.indexesAddressDiffs.at(i).second + base;
     }
     return address;
-}
-
-void ParserContext::markProtectedRange(const UModelIndex & index, const PROTECTED_RANGE & range)
-{
-    markedProtectedRanges.push_back(range);
-    markProtectedRangeRecursive(index, range);
-}
-
-USTATUS ParserContext::markProtectedRangeRecursive(const UModelIndex & index, const PROTECTED_RANGE & range)
-{
-    if (!index.isValid())
-        return U_SUCCESS;
-
-    // Mark compressed items
-    UModelIndex parentIndex = model->parent(index);
-    if (parentIndex.isValid() && model->compressed(index) && model->compressed(parentIndex)) {
-        model->setMarking(index, model->marking(parentIndex));
-    }
-    // Mark normal items
-    else {
-        // An item across the cut of split data has two places, and is fully in range only with both
-        const std::vector<std::pair<UINT32, UINT32>> places = model->imageRanges(index);
-        bool partiallyInRange = false;
-        bool fullyInRange = true;
-        for (size_t i = 0; i < places.size(); i++) {
-            const UINT32 currentOffset = places[i].first;
-            const UINT32 currentSize = places[i].second;
-            if (std::min(currentOffset + currentSize, range.Offset + range.Size)
-                > std::max(currentOffset, range.Offset))
-                partiallyInRange = true;
-            if (range.Offset > currentOffset || currentOffset + currentSize > range.Offset + range.Size)
-                fullyInRange = false;
-        }
-
-        if (partiallyInRange) {
-            if (fullyInRange) { // Mark as fully in range
-                if (range.Type == PROTECTED_RANGE_INTEL_BOOT_GUARD_IBB) {
-                    model->setMarking(index, BootGuardMarking::BootGuardFullyInRange);
-                }
-                else {
-                    model->setMarking(index, BootGuardMarking::VendorFullyInRange);
-                }
-            }
-            else { // Mark as partially in range
-                model->setMarking(index, BootGuardMarking::PartiallyInRange);
-            }
-        }
-    }
-
-    for (int i = 0; i < model->rowCount(index); i++) {
-        markProtectedRangeRecursive(index.model()->index(i, 0, index), range);
-    }
-
-    return U_SUCCESS;
 }
 
 std::vector<ParserContext::AncestorState> ParserContext::saveAncestorStates(const UModelIndex & index) const

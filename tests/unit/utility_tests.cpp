@@ -199,6 +199,47 @@ TEST_CASE("A byte is a decimal number between two others, or not")
     CHECK_FALSE(isBcdDate(0x01, 0x01, 0x201A, 0x1990, 0x2049));
 }
 
+TEST_CASE("characters that a file name can't hold everywhere become underscores")
+{
+    // A control character and DEL, in octal, which ends after three digits
+    UString name("a/b:c\001d\177e ~f");
+    fixFileName(name, false);
+    CHECK(str(name) == "a_b_c_d_e ~f");
+    fixFileName(name, true);
+    CHECK(str(name) == "a_b_c_d_e_~f");
+
+    // A letter of two bytes is one character of Qt's strings, and two of ours
+    UString letter("\303\251");
+    fixFileName(letter, false);
+    CHECK(str(letter).find_first_not_of('_') == std::string::npos);
+}
+
+TEST_CASE("a field is zeroed in a copy of the data, and only where the data holds all of it")
+{
+    const UByteArray data("\x01\x02\x03\x04", 4);
+    CHECK(withZeroedField(data, 1, 2) == UByteArray("\x01\x00\x00\x04", 4));
+    CHECK(withZeroedField(data, 0, 4) == UByteArray("\x00\x00\x00\x00", 4));
+    CHECK(withZeroedField(data, 3, 2) == data);
+    CHECK(withZeroedField(data, 0xFFFFFFFF, 1) == data);
+    CHECK(withZeroedField(UByteArray(), 0, 4).isEmpty());
+    CHECK(data == UByteArray("\x01\x02\x03\x04", 4));
+}
+
+TEST_CASE("only a text that holds a whole GUID is read as one")
+{
+    EFI_GUID guid = { };
+    REQUIRE(ustringToGuid(UString("8C8CE578-8A3D-4F1C-9935-896185C32DD3"), guid));
+    CHECK(str(guidToUString(guid, false)) == "8C8CE578-8A3D-4F1C-9935-896185C32DD3");
+
+    // A text without all its numbers leaves the GUID as it was
+    const char* incomplete[] = { "", " ", "name", "8C8CE578", "8C8CE578-8A3D-4F1C-9935-896185C32D" };
+    for (const char* text : incomplete) {
+        CAPTURE(std::string(text));
+        CHECK_FALSE(ustringToGuid(UString(text), guid));
+        CHECK(str(guidToUString(guid, false)) == "8C8CE578-8A3D-4F1C-9935-896185C32DD3");
+    }
+}
+
 TEST_CASE("The text of a field ends at the first byte that isn't printable, and has no spaces at its end")
 {
     CHECK(str(fieldText("ABCD", 4)) == "ABCD");

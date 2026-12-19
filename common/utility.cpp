@@ -214,6 +214,9 @@ UString uniqueItemName(const UModelIndex & index)
         case Types::InsydeFlashDeviceMapEntry:
         case Types::AcpiTable:
         case Types::PhoenixCmosVariable:
+        case Types::CorebootFlashMapArea:
+        case Types::CbfsFile:
+        case Types::CorebootArchiveFile:
         case Types::File:    name = itemText.isEmpty() ? itemName : itemName + '_' + itemText; break;
         case Types::Section: {
             // Get parent file name
@@ -263,8 +266,8 @@ void fixFileName(UString & name, bool replaceSpaces)
     for (int i = 0; i < nameLength; i++) {
         if (name[i] < (char)0x20
             || // ASCII control characters, banned in Windows, hard to work with in *nix
-            name[i] > (char)0x7f
-            ||                                // high ASCII characters
+            name[i] > '~'
+            ||                                // DEL and high ASCII characters
             (replaceSpaces && name[i] == ' ') // Provides better readability
         ) {
             name[i] = '_';
@@ -502,6 +505,14 @@ UINT8 calculateSum8(const UINT8* buffer, UINT32 bufferSize)
         counter += buffer[bufferSize];
 
     return counter;
+}
+
+UByteArray withZeroedField(const UByteArray & data, const UINT32 offset, const UINT32 size)
+{
+    UByteArray zeroed = data;
+    if (size != 0 && (UINT64)offset + size <= (UINT64)data.size())
+        memset(zeroed.data() + offset, 0, size);
+    return zeroed;
 }
 
 // 8bit checksum calculation routine
@@ -977,10 +988,10 @@ USTATUS xzDecompress(const UByteArray & input, UByteArray & output)
 
 UString fourCC(const UINT32 value)
 {
-    const UINT8 byte0 = (const UINT8)(value & 0xFF);
-    const UINT8 byte1 = (const UINT8)((value & 0xFF00) >> 8);
-    const UINT8 byte2 = (const UINT8)((value & 0xFF0000) >> 16);
-    const UINT8 byte3 = (const UINT8)((value & 0xFF000000) >> 24);
+    const UINT8 byte0 = (UINT8)(value & 0xFF);
+    const UINT8 byte1 = (UINT8)((value & 0xFF00) >> 8);
+    const UINT8 byte2 = (UINT8)((value & 0xFF0000) >> 16);
+    const UINT8 byte3 = (UINT8)((value & 0xFF000000) >> 24);
     return usprintf("%c%c%c%c", byte0, byte1, byte2, byte3);
 }
 
@@ -1154,14 +1165,17 @@ UString guidToUString(const EFI_GUID guid, bool convertToString)
                     guid.Data4[6], guid.Data4[7]);
 }
 
+// The numbers in the text of a GUID: three of 8, 4 and 4 digits, and eight of 2
+static const int GUID_TEXT_FIELDS = 11;
+
 bool ustringToGuid(const UString & str, EFI_GUID & guid)
 {
     unsigned long p0;
     unsigned p1, p2, p3, p4, p5, p6, p7, p8, p9, p10;
 
-    int err = std::sscanf(str.toLocal8Bit(), "%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X", &p0, &p1, &p2,
-                          &p3, &p4, &p5, &p6, &p7, &p8, &p9, &p10);
-    if (err == 0)
+    const int fields = std::sscanf(str.toLocal8Bit(), "%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X", &p0,
+                                   &p1, &p2, &p3, &p4, &p5, &p6, &p7, &p8, &p9, &p10);
+    if (fields != GUID_TEXT_FIELDS)
         return false;
 
     guid.Data1 = (UINT32)p0;

@@ -161,6 +161,8 @@ static const UINT32 CpdExtSystemInfoUmaSizeOffset = 8;
 static const UINT32 CpdExtSystemInfoChipsetVersionOffset = 12;
 static const UINT32 CpdExtSystemInfoHashOffset = 16;
 static const UINT32 CpdExtSystemInfoSizeWithoutHash = 32;
+// The size of its hash, which its length tells
+UINT32 cpdSystemInfoHashSize(const UINT32 length);
 
 // Entries follow the fixed part of an extension; their count is in the fixed part or follows from the length
 typedef struct CPD_EXT_SYSTEM_INFO_ENTRY_ {
@@ -377,6 +379,7 @@ typedef struct CPD_EXT_IMR_INFO_ {
 // No source names the fields of an IMR Info entry
 static const UINT32 CpdExtImrInfoEntrySize = 56;
 
+#define CPD_EXT_BOOT_POLICY_SHA256 2 // The only algorithm real policies have
 typedef struct CPD_EXT_BOOT_POLICY_ {
     LE_UINT32 ExtensionType;
     LE_UINT32 ExtensionLength;

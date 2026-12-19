@@ -50,9 +50,7 @@ typedef struct PROTECTED_RANGE_ {
 #define PROTECTED_RANGE_VENDOR_HASH_AMI_V3         0x07
 #define PROTECTED_RANGE_VENDOR_HASH_MICROSOFT_PMDA 0x08
 #define PROTECTED_RANGE_VENDOR_HASH_INSYDE         0x09
-#define PROTECTED_RANGE_VENDOR_SIGNED_HP           0x0A
-#define PROTECTED_RANGE_VENDOR_HASH_DELL           0x0B
-#define PROTECTED_RANGE_INTEL_PFR                  0x0C
+#define PROTECTED_RANGE_INTEL_BOOT_GUARD_BSIS      0x0A
 
 // What is known of the image being parsed. An image inside of another one changes it, and the parse of the outer
 // image gets its own state back afterwards. So everything that belongs to one image has its place here
@@ -75,6 +73,7 @@ struct ImageState {
     UINT64 addressDiff;
     std::vector<std::pair<UModelIndex, UINT64>> indexesAddressDiffs; // Of each bank of an AMD image
     UModelIndex lastVtf;
+    UModelIndex bootBlock; // Of a coreboot image, when it is what ends at 4 GB
     UModelIndex dxeCore;
     bool x86SecCoreFound;
     // Set when the descriptor of an Intel image puts a region past the end of the image. When that is the BIOS
@@ -97,9 +96,14 @@ enum {
     IntelPfrBlocks,
     DellHashTables,
     DellSistBlocks,
+    DellVolumeHashTables,
     HpSignaturePages,
     HpBootBlocks,
     HpCopyTables,
+    HpHashTables,
+    AmiHashedRomLayouts,
+    LenovoTcpaBlocks,
+    LenovoObbDigests,
     HpRangeTables,
     InsydeStoredHashes,
     IntelFspManifests,
@@ -110,7 +114,11 @@ enum {
     SlicPubkeys,
     SlicMarkers, // Signed by one of the keys
     PpamModules,
-    PpamManifests, // Hold the hashes of the module in their volume
+    PpamManifests,   // Hold the hashes of the module in their volume
+    CseBootPolicies, // Hold the hashes of the BIOS parts in CSE partitions
+    CseObbModules,   // Lie in other partitions than the policy
+    PspFiles,        // Signed by keys in other files
+    EfiExecutables,  // PE32 and TE images for the firmware, not for an operating system
 };
 }
 
@@ -123,6 +131,21 @@ enum {
 // are about 20 levels deep, so parsing stops well before the stack can run out
 #define FFS_PARSER_MAX_NESTING_LEVEL 64
 
+// Bytes of an item, by their offset in it
+struct ItemRange {
+    UINT32 offset;
+    UINT32 size;
+};
+
+// A hash or signature that lies in the item it protects: what it covers, and where it lies itself, with its key
+struct ItemProtection {
+    UINT8 mechanism;
+    UINT16 algorithm;
+    UINT8 result;
+    ItemRange covered;
+    ItemRange own;
+};
+
 struct ParserContext : public MessageSource {
     explicit ParserContext(TreeModel* treeModel)
         : model(treeModel),
@@ -134,6 +157,7 @@ struct ParserContext : public MessageSource {
           firstPassProgressOwner(NULL),
           hashingBudget(0),
           unpackedBlocks(0),
+          unpackingStopped(false),
           verifiedAcms(0),
           verifiedVolumes(0),
           verifiedManifests(0),
@@ -217,6 +241,9 @@ struct ParserContext : public MessageSource {
     // one more, with a message at the first one that may not
     bool mayUnpack(const UModelIndex & index);
     UINT32 unpackedBlocks;
+    // The same for formats with many packed blocks in real images: the size they unpack to counts for the budget
+    bool mayUnpack(const UModelIndex & index, const UINT64 unpackedSize);
+    bool unpackingStopped;
     UINT32 verifiedAcms;    // Of one image, as each takes an RSA operation
     UINT32 verifiedVolumes; // Of one image, as each takes an RSA operation and a hash of the volume
     UINT32 verifiedManifests; // Of one image, ME manifests, as each takes an RSA operation
@@ -231,10 +258,6 @@ struct ParserContext : public MessageSource {
     std::vector<PROTECTED_RANGE> protectedRanges;
     // The hashes of the initial boot block in the boot policy. Only the algorithm, the set and the hash are set
     std::vector<PROTECTED_RANGE> ibbHashes;
-    // Marks the items in a protected range, and keeps the range for the items the brute-force search adds later
-    void markProtectedRange(const UModelIndex & index, const PROTECTED_RANGE & range);
-    USTATUS markProtectedRangeRecursive(const UModelIndex & index, const PROTECTED_RANGE & range);
-    std::vector<PROTECTED_RANGE> markedProtectedRanges;
 
     // The address of the first byte of an item, 4 GB or above if none is known
     UINT64 itemAddress(const UModelIndex & index) const;
@@ -274,9 +297,16 @@ struct ParserContext : public MessageSource {
     // decompressed data has no place in the image a builder could update, so it gets none and a message
     void addIntegrity(const UModelIndex & source, const UINT8 mechanism, const UINT16 algorithm,
                       const UINT8 result, const UINT32 group, const UINT32 offset, const UINT32 size);
+    // Records the bytes from start to end that the signature with the records of the last group can't cover, as
+    // they hold its key and the signature itself
+    void addSignatureBlock(const UModelIndex & source, const UINT32 start, const UINT32 end);
+    // Records both for a hash or signature in the item itself. One in decompressed data gets no record
+    void addOwnProtection(const UModelIndex & item, const ItemProtection & protection);
     // The number of the last group of integrity records, and the sources in decompressed data already reported
     UINT32 integrityGroups;
     std::set<const void*> integrityRefusedSources;
+    // What the hashes in decompressed data cover, by its start and end in the image. They get no records
+    std::vector<std::pair<UINT64, UINT64>> unrecordedRanges;
 };
 
 #endif // PARSERCONTEXT_H

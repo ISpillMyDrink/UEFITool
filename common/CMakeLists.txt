@@ -1,0 +1,35 @@
+CMAKE_MINIMUM_REQUIRED(VERSION 3.22)
+
+PROJECT(UEFITool_common LANGUAGES C CXX)
+
+# Libraries of the sources of common/, so programs that are built together compile them once. A program adds this
+# folder with ADD_SUBDIRECTORY, unless another one has done so already.
+
+# Makefiles and Ninja optimize nothing without a build type, and ignore the --config of cmake --build. The cache
+# entry makes Release the default of the whole build, programs included
+IF(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+ SET(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+ENDIF()
+
+SET(CMAKE_CXX_STANDARD 11)
+SET(CMAKE_CXX_STANDARD_REQUIRED ON)
+SET(CMAKE_CXX_EXTENSIONS OFF)
+
+INCLUDE(sources.cmake)
+
+# The C sources, which are the same code with Qt and without it
+SET(C_SOURCES ${COMMON_SOURCES})
+LIST(FILTER C_SOURCES INCLUDE REGEX "\\.c$")
+ADD_LIBRARY(uefitool_c STATIC ${C_SOURCES})
+
+# The engine with our own types. The GUI compiles these sources itself, with the types of Qt
+SET(CXX_SOURCES ${COMMON_SOURCES} ${COMMON_NONQT_SOURCES})
+LIST(FILTER CXX_SOURCES EXCLUDE REGEX "\\.c$")
+ADD_LIBRARY(uefitool_common STATIC EXCLUDE_FROM_ALL ${CXX_SOURCES})
+TARGET_LINK_LIBRARIES(uefitool_common PUBLIC uefitool_c)
+
+# The warnings qmake turns on by default, so every build shows a new warning, not only the qmake one
+IF(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+ TARGET_COMPILE_OPTIONS(uefitool_c PRIVATE -Wall -Wextra)
+ TARGET_COMPILE_OPTIONS(uefitool_common PRIVATE -Wall -Wextra)
+ENDIF()

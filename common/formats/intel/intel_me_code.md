@@ -65,8 +65,8 @@ Image hash: ca82da0994b3390ba27b7dd03232b52f591627abb18e215a0092bda8be707bee
 
 The manifest has the header of the [ME manifest](intel_me_manifest.md), with the number of module entries in its
 Reserved1 field, then the RSA key and signature, the partition name and 8 bytes. The module entries follow, 60h
-bytes each (80h in TXE 1 and 2, which end with zeros), with a blank one behind them, then the extensions. The
-header length and the size count dwords.
+bytes each (80h in TXE 1 and 2, which end with zeros), with a blank one behind them, then the extensions. Update
+partitions of ME 6 have no blank entry. The header length and the size count dwords.
 
 | Offset | Size | Field | Meaning |
 |--------|------|-------|---------|
@@ -112,10 +112,18 @@ header length and the size count dwords.
 
 - Modules are placed in the order of their offsets. One that runs past the partition or starts inside another is
   skipped with a message, and the gaps between them are paddings.
-- Huffman modules without a chunk table stay a padding: the table is what places their data.
+- The contents of a partition end behind its last module or the code that the hash in `$MCP` covers, whichever is
+  further. The blank space that a partition table reserves behind them [isn't part of the
+  partition](intel_fpt.md).
+- Huffman modules without a chunk table stay a padding: the table is what places their data. Their partition keeps
+  the size in the partition table.
 - LZMA modules are unpacked below their item. The hash of a module covers its unpacked data, so it is checked for
   modules that aren't packed and for LZMA ones.
 - A manifest whose partitions can't be found makes no update image.
+- The result of each hash is recorded at the manifest entry that holds it, with the bytes it covers. The hash of a
+  module that is erased or can't be unpacked is not verified.
+- The hash of a Huffman module is only shown, without a result: the chunks of all Huffman modules are mixed, and the
+  `$MCP` hash covers them together.
 
 ## Not done yet
 

@@ -394,15 +394,15 @@ USTATUS FfsBuilder::relocateFit(const UModelIndex & root, UByteArray & image)
             }
 
             const UModelIndex table = isTable ? item : containingFitTable(model, item);
-            if (isPointer && model->marking(item) != BootGuardMarking::None) {
+            if (isPointer && model->coverage(item) != ItemCoverage::None) {
                 msgError(BuilderMessages::FitPointerInProtectedRange,
                          UString("The FIT pointer is inside a protected range"), item);
                 return U_INVALID_FIT;
             }
-            const bool markedItem = !isPointer && model->marking(item) != BootGuardMarking::None;
-            const bool markedTable =
-                !isPointer && table.isValid() && model->marking(table) != BootGuardMarking::None;
-            if (markedItem || markedTable) {
+            const bool coveredItem = !isPointer && model->coverage(item) != ItemCoverage::None;
+            const bool coveredTable =
+                !isPointer && table.isValid() && model->coverage(table) != ItemCoverage::None;
+            if (coveredItem || coveredTable) {
                 msgError(BuilderMessages::FitTableInProtectedRange,
                          UString("The FIT table is inside a protected range"), item);
                 return U_INVALID_FIT;

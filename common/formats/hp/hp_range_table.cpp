@@ -414,13 +414,45 @@ static UModelIndex signedRangeItem(const TreeModel* model, const UModelIndex & i
     return model->index(HP_FIRST_SIGNED_RANGE + (int)signature, 0, index);
 }
 
-// Shows what a signature covers, as addresses like those in the table, and marks it
-static void addCoveredRanges(ParserContext & context, const UModelIndex & root, const VerifiedTable & verified,
-                             const UINT32 signature, const CoveredRanges & covered)
+static UINT16 hashAlgorithmOf(const HpRangeTable & table)
 {
-    const bool isRsa2048 = verified.table.start.SignatureSize == HP_RANGE_SIGNATURE_2048;
-    const UINT16 algorithm = isRsa2048 ? TCG_HASH_ALGORITHM_ID_SHA256 : TCG_HASH_ALGORITHM_ID_SHA384;
-    const UINT8 result = covered.valid ? IntegrityResults::Valid : IntegrityResults::Invalid;
+    const bool isRsa2048 = table.start.SignatureSize == HP_RANGE_SIGNATURE_2048;
+    return isRsa2048 ? TCG_HASH_ALGORITHM_ID_SHA256 : TCG_HASH_ALGORITHM_ID_SHA384;
+}
+
+// Records what the two signatures behind the header cover: the start of the table with the signatures of the
+// ranges, and the header. Neither covers the reserved field that the table starts with
+static void recordTableSignatures(ParserContext & context, const VerifiedTable & verified, const UINT8 startResult,
+                                  const UINT8 headerResult)
+{
+    const HpRangeTable & table = verified.table;
+    const UINT16 algorithm = hashAlgorithmOf(table);
+    const UINT32 start = offsetof(HP_RANGE_TABLE_START, Version);
+    const UINT32 header = table.headerOffset + (UINT32)offsetof(HP_RANGE_TABLE_HEADER, Version);
+    const UINT32 signatures = header + table.layout->headerSize;
+    const UINT32 headerSignature = signatures + table.start.SignatureSize;
+    const ItemProtection protections[] = {
+        { IntegrityMechanisms::HpTableSignature,
+          algorithm,
+          startResult,
+          { start, header - start },
+          { signatures, table.start.SignatureSize } },
+        { IntegrityMechanisms::HpTableSignature,
+          algorithm,
+          headerResult,
+          { header, table.layout->headerSize },
+          { headerSignature, table.size - headerSignature } },
+    };
+    for (size_t i = 0; i < sizeof(protections) / sizeof(protections[0]); i++)
+        context.addOwnProtection(verified.index, protections[i]);
+}
+
+// Shows what a signature covers, as addresses like those in the table, and records it
+static void addCoveredRanges(ParserContext & context, const VerifiedTable & verified, const UINT32 signature,
+                             const CoveredRanges & covered)
+{
+    const UINT16 algorithm = hashAlgorithmOf(verified.table);
+    const UINT8 result = integrityResultOf(covered.valid);
     ItemInfo info;
     context.integrityGroups++;
     context.securityInfo += usprintf("Signature %u covers:\n", signature + 1);
@@ -431,19 +463,11 @@ static void addCoveredRanges(ParserContext & context, const UModelIndex & root, 
         info.phrases("Signature covers", usprintf("address %08Xh, size %Xh", address, place.Size));
         context.addIntegrity(verified.index, IntegrityMechanisms::HpRanges, algorithm, result,
                              context.integrityGroups, place.Address, place.Size);
-        PROTECTED_RANGE range = { };
-        range.Offset = place.Address;
-        range.Size = place.Size;
-        range.AlgorithmId = algorithm;
-        range.Type = PROTECTED_RANGE_VENDOR_SIGNED_HP;
-        range.Source = verified.index;
-        context.markProtectedRange(root, range);
     }
     context.model->addInfoLine(signedRangeItem(context.model, verified.index, signature), info.lines());
 }
 
-static ItemInfo verifySignature(ParserContext & context, const UModelIndex & root, const VerifiedTable & verified,
-                                const UINT32 signature)
+static ItemInfo verifySignature(ParserContext & context, const VerifiedTable & verified, const UINT32 signature)
 {
     const std::vector<UModelIndex> & tables = context.itemsToVerify[ItemLists::HpRangeTables];
     const TreeModel* model = context.model;
@@ -464,7 +488,7 @@ static ItemInfo verifySignature(ParserContext & context, const UModelIndex & roo
         return info;
     }
 
-    addCoveredRanges(context, root, verified, signature, covered);
+    addCoveredRanges(context, verified, signature, covered);
     if (!covered.valid && covered.innerTable) {
         // Which other volume is covered is told by its size alone, so a mismatch there proves nothing
         info.phrases(label, UString("invalid, another table lies inside the signed range"));
@@ -497,7 +521,7 @@ static UString storeLines(const HpRangeTable & table, const ByteReader & reader)
     return lines;
 }
 
-static void verifyTable(ParserContext & context, const UModelIndex & root, const UModelIndex & index)
+static void verifyTable(ParserContext & context, const UModelIndex & index)
 {
     TreeModel* model = context.model;
     VerifiedTable verified;
@@ -524,10 +548,16 @@ static void verifyTable(ParserContext & context, const UModelIndex & root, const
     const bool isValid = keySearch == KeyFound
         && controllerSignatureValid(verified.key, headerSignature, verified.bytes.mid(headerStart, headerSize));
     ItemInfo results;
-    if (keySearch == KeyMissing)
+    if (keySearch == KeyMissing) {
         results.notVerified("Signature", "the image doesn't hold the key");
-    else
+        recordTableSignatures(context, verified, IntegrityResults::NotVerified, IntegrityResults::NotVerified);
+    }
+    else {
         results.result("Table signature", isValid);
+        const UINT8 startResult = integrityResultOf(keySearch == KeyFound);
+        const UINT8 headerResult = integrityResultOf(isValid);
+        recordTableSignatures(context, verified, startResult, headerResult);
+    }
     model->addInfoLine(index, results.lines());
 
     const UINT32 signatures = signatureCount(table, reader);
@@ -549,7 +579,7 @@ static void verifyTable(ParserContext & context, const UModelIndex & root, const
 
     context.securityInfo += UString("Public key: ") + keyPlace + UString("\n");
     for (UINT32 i = 0; i < signatures; i++) {
-        const ItemInfo info = verifySignature(context, root, verified, i);
+        const ItemInfo info = verifySignature(context, verified, i);
         model->addInfoLine(index, info.lines());
         model->addInfoLine(signedRangeItem(model, index, i), info.lines());
         results.add(info);
@@ -562,12 +592,12 @@ static void verifyTable(ParserContext & context, const UModelIndex & root, const
     context.securityInfo += results.toString() + UString("\n");
 }
 
-void verifyHpRangeTables(ParserContext & context, const UModelIndex & root)
+void verifyHpRangeTables(ParserContext & context)
 {
     // Each signature covers megabytes, and the tables are compared with each other
     std::vector<UModelIndex> & tables = context.itemsToVerify[ItemLists::HpRangeTables];
     if (tables.size() > MAX_VERIFIED_ITEMS)
         tables.resize(MAX_VERIFIED_ITEMS);
     for (size_t i = 0; i < tables.size(); i++)
-        verifyTable(context, root, tables[i]);
+        verifyTable(context, tables[i]);
 }

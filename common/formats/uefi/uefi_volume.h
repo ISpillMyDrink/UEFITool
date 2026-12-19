@@ -16,6 +16,7 @@
 #define UEFI_VOLUME_H
 
 #include "../../basetypes.h"
+#include "../../iteminfo.h"
 #include "../../messages.h"
 #include "../../records.h"
 #include "../../treemodel.h"
@@ -210,6 +211,8 @@ struct VolumeEntries;
 #define FFS_VERSION_3 3
 // A volume without an alignment field is taken as aligned to 64 KB
 #define VOLUME_DEFAULT_ALIGNMENT 0x10000
+// Flash chips have blocks of two or three sizes. A block map of more runs than this is shown cut short
+#define MAX_SHOWN_BLOCK_MAP_RUNS 8
 // Some firmware keeps an Apple CRC32 of the body and the used space of the volume in its zero vector
 #define VOLUME_ZERO_VECTOR_APPLE_CRC32_OFFSET 8
 #define VOLUME_ZERO_VECTOR_USED_SPACE_OFFSET  12
@@ -235,6 +238,12 @@ enum VolumeMessage {
     SignatureInvalid = MessageFormats::Volume + 17,
 };
 }
+
+// What the checksum field of a volume's header should hold
+UINT16 volumeHeaderChecksum(const UByteArray & volume, const EFI_FIRMWARE_VOLUME_HEADER & volumeHeader);
+// The fields of a volume's header up to its block map. The header and its block map are whole
+void addVolumeHeaderInfo(const UByteArray & volume, const EFI_FIRMWARE_VOLUME_HEADER & volumeHeader,
+                         const UINT32 volumeSize, ItemInfo & info);
 
 bool volumeFacts(ParserContext & context, const UModelIndex & index, VOLUME_RECORD & facts);
 // The size of an encrypted volume in the body of a file, or 0 when there is none. The signature behind the data is

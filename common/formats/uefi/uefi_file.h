@@ -119,6 +119,7 @@ extern const UINT8 ffsAlignment2Table[];
 #define EFI_FILE_DELETED             0x10
 #define EFI_FILE_HEADER_INVALID      0x20
 #define EFI_FILE_ERASE_POLARITY      0x80 // Defined as "all other bits must be set to ERASE_POLARITY" in UEFI PI
+#define EFI_FILE_UNUSED_STATE_BITS   0xC0 // Never written, so they keep the erase polarity
 
 // PEI apriori file
 extern const UByteArray EFI_PEI_APRIORI_FILE_GUID; // 1B45CC0A-156A-428A-AF62-49864DA0E6E6
@@ -235,6 +236,9 @@ enum FileMessage {
 };
 }
 
+// Whether the state of a file, which is read by the empty byte of its volume, says that it is complete and neither
+// deleted nor waiting for the file that replaces it
+bool isValidFileState(const UINT8 state, const UINT8 emptyByte);
 UINT32 getFileSize(const UByteArray & volume, const UINT32 fileOffset, const UINT8 ffsVersion,
                    const UINT8 revision);
 USTATUS parseFileHeader(ParserContext & context, const UByteArray & file, const UINT32 localOffset,

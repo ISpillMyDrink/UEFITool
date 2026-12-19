@@ -17,6 +17,7 @@
 #include <QDialog>
 #include <QHexView/qhexview.h>
 #include "../common/treemodel.h"
+#include "hexsearchbar.h"
 #include "ui_hexviewdialog.h"
 
 class QPushButton;
@@ -38,8 +39,12 @@ public:
     UINT8 patchMode() const;
     bool patchApplied() const;
 
+private slots:
+    void showCopyMenu(const QPoint & position);
+
 private:
     QHexView* hexView;
+    HexSearchBar* searchBar;
     QPushButton* applyButton;
     HexViewType currentType;
     bool patchEnabled;

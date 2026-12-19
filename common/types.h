@@ -242,6 +242,32 @@ enum ItemTypes {
     AmiSignOn,
     // A firmware component of the machine in Dell's list of them
     DellComponent,
+    // The headers that firmware writes to the flash to make an empty NVRAM volume
+    VolumeTemplate,
+    // The map of the areas of the flash that coreboot and some controller firmware use, and an area of it
+    CorebootFlashMap,
+    CorebootFlashMapArea,
+    // The file system of coreboot images, a file of it, and a segment of a payload file
+    CbfsFileSystem,
+    CbfsFile,
+    CbfsPayloadSegment,
+    // An archive in which coreboot images keep pictures, and a file of it
+    CorebootArchive,
+    CorebootArchiveFile,
+    // A sound, such as the one a board plays at startup
+    Sound,
+    // The table with the hashes of the volumes in Dell images, and those of one volume
+    DellVolumeHashTable,
+    DellVolumeHashTableEntry,
+    // The table with the hashes of the flash in HP images, and one range of it
+    HpHashTable,
+    HpHashTableEntry,
+    // The areas of an image with the hash of each, which newer AMI firmware signs, and one of the areas
+    AmiHashedRomLayout,
+    AmiHashedRomLayoutEntry,
+    // A block of ThinkPads with hashes of parts of the image, and one of its records
+    LenovoTcpaBlock,
+    LenovoTcpaRecord,
     // Vendor update containers: AMI BIOS Guard PFAT blocks and UCP modules, Phoenix TDK entries, Dell PFS and
     // ThinOS PKG sections and their entries, and the files of an Insyde iFdPacker SFX
     PfatBlock,
@@ -568,6 +594,13 @@ enum FlashDescriptorSubtypes {
     SpareFlashDescriptor,
 };
 
+// What a segment of a payload in a coreboot file system holds
+enum CbfsPayloadSegmentSubtypes {
+    UnknownCbfsPayloadSegment = 42,
+    CodeCbfsPayloadSegment,
+    DataCbfsPayloadSegment,
+};
+
 enum ExecutableImageSubtypes {
     Pe32ExecutableImage = 40,
     TeExecutableImage,
@@ -624,12 +657,25 @@ enum AmiDmiStoreSubtypes {
 };
 }
 
+// How much of an item's bytes the hashes and signatures of the image cover
+namespace ItemCoverage {
+enum : UINT8 { None = 0, Partial = 1, Full = 2 };
+}
+
+// What the covered bytes of an item are covered by. A hash can be made again after a change, a signature can't
+// without its private key, and neither can a hash that lies in signed bytes
+namespace CoverageKinds {
+enum : UINT8 { Hash = 1, Signature = 2 };
+}
+
 // *ToUString conversion routines
 extern UString actionTypeToUString(const UINT8 action);
 extern UString itemTypeToUString(const UINT8 type);
 extern UString itemSubtypeToUString(const UINT8 type, const UINT8 subtype);
 extern UString compressionTypeToUString(const UINT8 algorithm);
 extern UString regionTypeToUString(const UINT8 type);
+// What hashes and signatures cover of an item and the worst of their results, nothing for an item without any
+extern UString coverageToUString(const UINT8 coverage, const UINT8 result, const UINT8 kind);
 extern UString hashTypeToUString(const UINT16 hash_agorithm_id);
 extern UString tcgAlgorithmToUString(const UINT16 algorithm_id);
 

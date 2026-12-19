@@ -12,6 +12,8 @@
 
 #include "ustring.h"
 #include "types.h"
+#include "records.h"
+#include "formats/coreboot/coreboot_cbfs.h"
 #include "formats/uefi/uefi_section.h"
 #include "formats/uefi/uefi_file.h"
 
@@ -169,6 +171,23 @@ UString itemTypeToUString(const UINT8 type)
         case Types::PpamManifest:               return UString("PPAM manifest");
         case Types::AmiSignOn:                  return UString("AMI sign-on");
         case Types::DellComponent:              return UString("Dell component");
+        case Types::VolumeTemplate:             return UString("Volume template");
+        case Types::CorebootFlashMap:           return UString("Flash map");
+        case Types::CorebootFlashMapArea:       return UString("Flash map area");
+        case Types::CbfsFileSystem:             return UString("CBFS");
+        case Types::CbfsFile:                   return UString("CBFS file");
+        case Types::CbfsPayloadSegment:         return UString("CBFS payload segment");
+        case Types::CorebootArchive:            return UString("Coreboot archive");
+        case Types::CorebootArchiveFile:        return UString("Coreboot archive file");
+        case Types::Sound:                      return UString("Sound");
+        case Types::DellVolumeHashTable:        return UString("Dell volume hash table");
+        case Types::DellVolumeHashTableEntry:   return UString("Dell volume hash table entry");
+        case Types::HpHashTable:                return UString("HP flash hash table");
+        case Types::HpHashTableEntry:           return UString("HP flash hash table entry");
+        case Types::AmiHashedRomLayout:         return UString("AMI hashed ROM layout");
+        case Types::AmiHashedRomLayoutEntry:    return UString("AMI hashed ROM layout entry");
+        case Types::LenovoTcpaBlock:            return UString("Lenovo TCPA block");
+        case Types::LenovoTcpaRecord:           return UString("Lenovo TCPA record");
         case Types::ImageDescriptor:            return UString("Firmware image descriptor");
         case Types::FmpPayload:                 return UString("FMP payload");
         case Types::AsusBackupStore:            return UString("ASUS backup store");
@@ -328,6 +347,13 @@ UString itemSubtypeToUString(const UINT8 type, const UINT8 subtype)
             break;
         case Types::Region:  return regionTypeToUString(subtype);
         case Types::File:    return fileTypeToUString(subtype);
+        case Types::CbfsFile: return cbfsFileSubtypeToUString(subtype);
+        case Types::CbfsPayloadSegment:
+            if (subtype == Subtypes::CodeCbfsPayloadSegment)
+                return UString("Code");
+            if (subtype == Subtypes::DataCbfsPayloadSegment)
+                return UString("Data");
+            break;
         case Types::Section: return sectionTypeToUString(subtype);
         case Types::NvarEntry:
             if (subtype == Subtypes::InvalidNvarEntry)
@@ -624,6 +650,7 @@ UString itemSubtypeToUString(const UINT8 type, const UINT8 subtype)
             }
             break;
         case Types::AmiRomLayoutEntry:
+        case Types::AmiHashedRomLayoutEntry:
             switch (subtype) {
                 case Subtypes::UnknownAmiRomArea: return UString("Unknown");
                 case Subtypes::VolumeAmiRomArea:  return UString("Volume");
@@ -686,6 +713,24 @@ UString actionTypeToUString(const UINT8 action)
     }
 
     return usprintf("Unknown %02Xh", action);
+}
+
+UString coverageToUString(const UINT8 coverage, const UINT8 result, const UINT8 kind)
+{
+    if (coverage == ItemCoverage::None)
+        return UString();
+    UString text("Covered in full ");
+    if (coverage == ItemCoverage::Partial)
+        text = UString("Covered in part ");
+    if (kind == CoverageKinds::Signature)
+        text += UString("by signatures, or by hashes they protect, ");
+    else
+        text += UString("by hashes that no known signature protects, ");
+    if (result == IntegrityResults::Valid)
+        return text + UString("valid");
+    if (result == IntegrityResults::Invalid)
+        return text + UString("at least one invalid");
+    return text + UString("at least one not verified");
 }
 
 UString hashTypeToUString(const UINT16 algorithm_id)
