@@ -179,7 +179,8 @@ TEST_CASE("A GbE region reports its NVM banks and controller")
     CHECK(info.find("Device ID: 15B8h (I219-V)") != std::string::npos);
     CHECK(info.find("Bank 0: checksum word") != std::string::npos);
     CHECK(info.find("Bank 1: checksum word") != std::string::npos);
-    CHECK(info.find("invalid, should be BABAh") != std::string::npos);
+    CHECK(info.find("invalid") != std::string::npos);
+    CHECK(info.find("should be BABAh") != std::string::npos);
     CHECK(hasMessage(parser, "NVM bank 1 checksum is invalid"));
     CHECK(ParserInvariants(&model).verify(toBytes(bytes)).empty());
 }

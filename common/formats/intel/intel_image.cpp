@@ -131,7 +131,7 @@ static USTATUS parseGbeRegion(ParserContext & context, const UByteArray & gbe, c
             const char* bankLabel = "Bank 0";
             if (bank == 1)
                 bankLabel = "Bank 1";
-            info.text(bankLabel, bankText);
+            info.phrases(bankLabel, bankText);
             if (bank > 0 && !sameMac(bankMacs[bank], mac)) {
                 info.text("Bank 1 MAC",
                           usprintf("%02X:%02X:%02X:%02X:%02X:%02X", bankMacs[bank].vendor[0],
