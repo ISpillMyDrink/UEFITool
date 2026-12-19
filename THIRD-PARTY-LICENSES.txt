@@ -55,7 +55,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-LZMA SDK
+LZMA SDK and 7-Zip
 ------------------------------------------------------------------------------
 
 Written by Igor Pavlov and placed in the public domain.

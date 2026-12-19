@@ -8,6 +8,7 @@ The code here keeps the style of its project: it is neither formatted nor checke
 
 | Folder | Project | Version | Used for |
 |---|---|---|---|
+| `7z` | [7-Zip](https://www.7-zip.org/) | 26.06 | 7z and XZ streams of vendor update archives |
 | `brotli` | [Brotli](https://github.com/google/brotli) | 1.2.1 | Sections compressed with Brotli |
 | `csehuffman` | See `csehuffman/LICENSE` | - | Huffman tables of Intel ME modules |
 | `LZMA/SDK` | [LZMA SDK](https://github.com/ip7z/7zip) | 26.06 | LZMA and the x86 filter |
@@ -31,6 +32,11 @@ search for `UEFITool:` finds them. The changes are also listed below. Two kinds 
    `UEFITool/uefitool.pro` when files came or went.
 
 An update of a library is a commit of its own.
+
+## 7z
+
+The C decoder files of 7-Zip's 7z and XZ readers, copied from the 26.06 release. `XzDecSt.c` sets `Z7_ST` for the
+XZ decoder, so it needs no thread pool. The common calls are in `common/sevenzip.cpp`.
 
 ## brotli
 
