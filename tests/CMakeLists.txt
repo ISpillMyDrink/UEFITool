@@ -79,6 +79,18 @@ IF(UEFITOOL_TESTS_SANITIZE)
                               ${COMMON}/third-party/LZMA/SDK/C/CpuArch.c ${COMMON}/third-party/LZMA/SDK/C/LzmaDec.c
                               ${COMMON}/third-party/LZMA/SDK/C/LzFind.c
                               PROPERTIES COMPILE_OPTIONS -fno-sanitize=alignment)
+  # The vendored 7-Zip decoder reads words at unaligned offsets for streams whose positions follow the archive
+  SET(SEVENZIP_SOURCES
+      ${COMMON}/third-party/7z/7zAlloc.c ${COMMON}/third-party/7z/7zArcIn.c
+      ${COMMON}/third-party/7z/7zBuf.c ${COMMON}/third-party/7z/7zBuf2.c
+      ${COMMON}/third-party/7z/7zCrc.c ${COMMON}/third-party/7z/7zCrcOpt.c
+      ${COMMON}/third-party/7z/7zDec.c ${COMMON}/third-party/7z/7zStream.c
+      ${COMMON}/third-party/7z/Bcj2.c ${COMMON}/third-party/7z/Delta.c
+      ${COMMON}/third-party/7z/Lzma2Dec.c ${COMMON}/third-party/7z/XzDecSt.c
+      ${COMMON}/third-party/7z/Xz.c ${COMMON}/third-party/7z/XzCrc64.c
+      ${COMMON}/third-party/7z/XzCrc64Opt.c ${COMMON}/third-party/7z/Sha256.c
+      ${COMMON}/third-party/7z/Sha256Opt.c ${COMMON}/third-party/7z/AllocSt.c)
+  SET_SOURCE_FILES_PROPERTIES(${SEVENZIP_SOURCES} PROPERTIES COMPILE_OPTIONS -fno-sanitize=alignment)
   SET_SOURCE_FILES_PROPERTIES(${COMMON}/third-party/LZMA/SDK/C/LzmaEnc.c
                               PROPERTIES COMPILE_OPTIONS -fno-sanitize=undefined)
 ENDIF()
