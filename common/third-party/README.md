@@ -38,6 +38,9 @@ An update of a library is a commit of its own.
 The C decoder files of 7-Zip's 7z and XZ readers, copied from the 26.06 release. `XzDecSt.c` sets `Z7_ST` for the
 XZ decoder, so it needs no thread pool. The common calls are in `common/sevenzip.cpp`.
 
+- **File names:** `Sha256.c` and `Sha256Opt.c` are named `Sha256_7z.c` and `Sha256Opt_7z.c`, so the qmake project
+  of the GUI doesn't give them the object names of `crypto/sha256.c` on Windows.
+
 ## brotli
 
 The folders `common`, `dec`, `enc` and `include` of the project's `c` folder. `common/dictionary.bin` and its

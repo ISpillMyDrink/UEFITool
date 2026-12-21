@@ -88,8 +88,8 @@ IF(UEFITOOL_TESTS_SANITIZE)
       ${COMMON}/third-party/7z/Bcj2.c ${COMMON}/third-party/7z/Delta.c
       ${COMMON}/third-party/7z/Lzma2Dec.c ${COMMON}/third-party/7z/XzDecSt.c
       ${COMMON}/third-party/7z/Xz.c ${COMMON}/third-party/7z/XzCrc64.c
-      ${COMMON}/third-party/7z/XzCrc64Opt.c ${COMMON}/third-party/7z/Sha256.c
-      ${COMMON}/third-party/7z/Sha256Opt.c ${COMMON}/third-party/7z/AllocSt.c)
+      ${COMMON}/third-party/7z/XzCrc64Opt.c ${COMMON}/third-party/7z/Sha256_7z.c
+      ${COMMON}/third-party/7z/Sha256Opt_7z.c ${COMMON}/third-party/7z/AllocSt.c)
   SET_SOURCE_FILES_PROPERTIES(${SEVENZIP_SOURCES} PROPERTIES COMPILE_OPTIONS -fno-sanitize=alignment)
   SET_SOURCE_FILES_PROPERTIES(${COMMON}/third-party/LZMA/SDK/C/LzmaEnc.c
                               PROPERTIES COMPILE_OPTIONS -fno-sanitize=undefined)

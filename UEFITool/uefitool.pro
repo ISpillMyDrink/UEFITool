@@ -401,8 +401,8 @@ SOURCES += uefitool_main.cpp \
  ../common/third-party/7z/Xz.c \
  ../common/third-party/7z/XzCrc64.c \
  ../common/third-party/7z/XzCrc64Opt.c \
- ../common/third-party/7z/Sha256.c \
- ../common/third-party/7z/Sha256Opt.c \
+ ../common/third-party/7z/Sha256_7z.c \
+ ../common/third-party/7z/Sha256Opt_7z.c \
  ../common/third-party/7z/AllocSt.c \
  ../common/parserinvariants.cpp \
  ../common/resolver.cpp \

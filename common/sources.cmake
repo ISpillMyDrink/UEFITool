@@ -176,8 +176,8 @@ SET(COMMON_SOURCES
  third-party/7z/Xz.c
  third-party/7z/XzCrc64.c
  third-party/7z/XzCrc64Opt.c
- third-party/7z/Sha256.c
- third-party/7z/Sha256Opt.c
+ third-party/7z/Sha256_7z.c
+ third-party/7z/Sha256Opt_7z.c
  third-party/7z/AllocSt.c
  third-party/brotli/common/constants.c
  third-party/brotli/common/context.c
