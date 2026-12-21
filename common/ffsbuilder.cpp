@@ -228,13 +228,20 @@ USTATUS FfsBuilder::erase(const UModelIndex & index, UByteArray & erased)
     if (!index.isValid())
         return U_INVALID_PARAMETER;
 
+    // A section keeps the erase polarity of the file or volume that holds it
     UINT8 emptyByte = ERASED_BYTE;
-    VOLUME_RECORD volumeRecord;
-    FILE_RECORD fileRecord;
-    if (model->type(index) == Types::Volume && model->record(index, volumeRecord))
-        emptyByte = volumeRecord.emptyByte;
-    else if (model->type(index) == Types::File && model->record(index, fileRecord))
-        emptyByte = fileRecord.emptyByte;
+    for (UModelIndex current = index; current.isValid(); current = current.parent()) {
+        VOLUME_RECORD volumeRecord;
+        if (model->record(current, volumeRecord)) {
+            emptyByte = volumeRecord.emptyByte;
+            break;
+        }
+        FILE_RECORD fileRecord;
+        if (model->record(current, fileRecord)) {
+            emptyByte = fileRecord.emptyByte;
+            break;
+        }
+    }
 
     erased = UByteArray(model->fullSize(index), (char)emptyByte);
     return U_SUCCESS;
@@ -473,6 +480,7 @@ USTATUS FfsBuilder::buildChildren(const UModelIndex & index, UByteArray & data, 
                                   const bool fileAlignment, const UINT8 fillByte, const UINT32 base)
 {
     data.clear();
+    bool alignAfterSection = false;
     for (int i = 0; i < model->rowCount(index); i++) {
         const UModelIndex child = model->index(i, 0, index);
         const UINT8 type = model->type(child);
@@ -481,7 +489,7 @@ USTATUS FfsBuilder::buildChildren(const UModelIndex & index, UByteArray & data, 
         if (model->action(child) == Actions::Remove)
             continue;
 
-        if (sectionAlignment && type == Types::Section) {
+        if (sectionAlignment && (alignAfterSection || type == Types::Section)) {
             const UINT32 aligned = ALIGN4((UINT32)data.size());
             if (aligned > (UINT32)data.size())
                 data += UByteArray(aligned - data.size(), '\x00');
@@ -497,6 +505,15 @@ USTATUS FfsBuilder::buildChildren(const UModelIndex & index, UByteArray & data, 
         if (result)
             return result;
         data += childData;
+        alignAfterSection = sectionAlignment && type == Types::Section;
+    }
+    // A file or encapsulation section that padded its last section keeps that padding
+    LAST_SECTION_PADDING_RECORD paddingRecord;
+    if (alignAfterSection && model->record(index, paddingRecord)) {
+        const UINT32 alignment = paddingRecord.alignment != 0 ? paddingRecord.alignment : 4;
+        const UINT64 aligned = ((UINT64)data.size() + alignment - 1) / alignment * alignment;
+        if (aligned > (UINT64)data.size() && aligned <= (UINT64)INT32_MAX)
+            data += UByteArray((int)(aligned - (UINT64)data.size()), '\x00');
     }
     return U_SUCCESS;
 }

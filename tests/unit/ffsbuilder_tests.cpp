@@ -864,8 +864,11 @@ TEST_CASE("A region without a parser of its own can be replaced")
     FfsOperations operations(&model);
     UByteArray replacement(0x1000, 'Z');
     REQUIRE(operations.replace(ec, replacement, REPLACE_MODE_AS_IS) == U_SUCCESS);
-    REQUIRE(operations.getLastReplacement().isValid());
-    CHECK(model.subtype(operations.getLastReplacement()) == Subtypes::EcRegion);
+    const UModelIndex replaced = operations.getLastReplacement();
+    REQUIRE(replaced.isValid());
+    CHECK(model.subtype(replaced) == Subtypes::EcRegion);
+    REQUIRE(model.rowCount(replaced) == 1);
+    CHECK(model.offset(model.index(0, 0, replaced)) == 0);
 
     FfsBuilder builder(&model);
     UByteArray built;
@@ -876,6 +879,75 @@ TEST_CASE("A region without a parser of its own can be replaced")
     TreeModel builtModel;
     FfsParser builtParser(&builtModel);
     REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
+}
+
+TEST_CASE("Erasing a section keeps the zero erase polarity of its volume")
+{
+    const std::string raw(32, 'x');
+    std::string file = ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, ffsSection(EFI_SECTION_RAW, raw));
+    file[23] = 0x04; // DATA_VALID with erase polarity 0
+    std::string volume = ffsVolume(std::vector<std::string>(1, file));
+    stateErasePolarity0(volume);
+    const size_t fileEnd = 0x48 + file.size();
+    for (size_t i = fileEnd; i < volume.size(); i++)
+        volume[i] = '\0';
+
+    const UByteArray image = toBytes(volume);
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex section = findItem(model, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(section.isValid());
+    const UINT32 sectionOffset = model.base(section);
+    const UINT32 sectionSize = model.fullSize(section);
+
+    FfsOperations operations(&model);
+    REQUIRE(operations.erase(section) == U_SUCCESS);
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+    CHECK(built.size() == image.size());
+    bool allZero = true;
+    for (UINT32 i = 0; i < sectionSize; i++)
+        allZero = allZero && built.at((int)(sectionOffset + i)) == '\0';
+    CHECK(allZero);
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    CHECK(ParserInvariants(&builtModel).verify(built).empty());
+}
+
+TEST_CASE("A file that padded its last section keeps that padding when rebuilt")
+{
+    const std::string body = ffsSection(EFI_SECTION_RAW, std::string(5, 'x')) + std::string(3, '\0');
+    const UByteArray image =
+        toBytes(ffsVolume(std::vector<std::string>(1, ffsFile(0x22, EFI_FV_FILETYPE_FREEFORM, body))));
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    const UModelIndex section = findItem(model, Types::Section, EFI_SECTION_RAW);
+    const UModelIndex file = findItem(model, Types::File, 0xFF);
+    REQUIRE(section.isValid());
+    REQUIRE(file.isValid());
+    const UINT32 originalFileSize = model.fullSize(file);
+
+    FfsOperations operations(&model);
+    UByteArray replacement = toBytes(std::string(5, 'y'));
+    REQUIRE(operations.replace(section, replacement, REPLACE_MODE_BODY) == U_SUCCESS);
+    FfsBuilder builder(&model);
+    UByteArray built;
+    REQUIRE(builder.build(model.index(0, 0), built) == U_SUCCESS);
+
+    TreeModel builtModel;
+    FfsParser builtParser(&builtModel);
+    REQUIRE(builtParser.parse(built) == U_SUCCESS);
+    const UModelIndex builtFile = findItem(builtModel, Types::File, 0xFF);
+    const UModelIndex builtSection = findItem(builtModel, Types::Section, EFI_SECTION_RAW);
+    REQUIRE(builtFile.isValid());
+    REQUIRE(builtSection.isValid());
+    CHECK(builtModel.fullSize(builtFile) == originalFileSize);
+    CHECK(builtModel.body(builtSection) == toBytes(std::string(5, 'y')));
     CHECK(ParserInvariants(&builtModel).verify(built).empty());
 }
 

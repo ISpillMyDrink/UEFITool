@@ -305,7 +305,7 @@ USTATUS parseIntelRegion(ParserContext & context, const UINT8 subtype, const UBy
     if (result && result != U_STORES_NOT_FOUND && result != U_VOLUMES_NOT_FOUND && result != U_INVALID_VOLUME)
         return result;
     if (context.model->rowCount(index) == 0)
-        addPadding(context.model, localOffset, region, index);
+        addPadding(context.model, 0, region, index);
     return U_SUCCESS;
 }
 
