@@ -388,17 +388,13 @@ void scanIdentityLeaves(const TreeModel & model, const UModelIndex & index, std:
         const bool compressed = model.compressed(index);
         const bool hasOffset = !compressed && (!index.parent().isValid() || !model.compressed(index.parent()));
         const UINT64 baseOffset = hasOffset ? (UINT64)model.base(index) : 0;
-        const UByteArray data = compressed ? model.uncompressedData(index) : model.full(index);
+        // An item that holds decompressed data is scanned as that data; a leaf inside a compressed item keeps its
+        // bytes in full() and has no decompressed data of its own
+        const bool holdsUnpacked = model.holdsUnpackedData(index);
+        const UByteArray data = holdsUnpacked ? model.uncompressedData(index) : model.full(index);
         if (!data.isEmpty()) {
             findMsdm(model, index, data, baseOffset, hasOffset, fields);
             findSmbios(model, index, data, baseOffset, hasOffset, fields);
-        }
-        if (compressed) {
-            const UByteArray uncompressed = model.uncompressedData(index);
-            if (!uncompressed.isEmpty() && uncompressed != data) {
-                findMsdm(model, index, uncompressed, 0, false, fields);
-                findSmbios(model, index, uncompressed, 0, false, fields);
-            }
         }
 
         const bool gbeRegion = model.type(index) == Types::Region && model.subtype(index) == Subtypes::GbeRegion;

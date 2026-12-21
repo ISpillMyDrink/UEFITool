@@ -351,16 +351,20 @@ void VariableEditorDialog::populateQuestions()
             storeBodies[varStore.id] = body;
     }
 
-    QMap<UINT16, QTreeWidgetItem*> formItems;
+    // Read every question's value and prompt before evaluating any scope, as a scope can name a question that
+    // comes later in the forms package
     for (size_t i = 0; i < database.questions.size(); i++) {
         const Hii::Question & question = database.questions[i];
         prompts[question.questionId] = question.prompt;
         questionById[question.questionId] = &question;
-
         UINT64 value = 0;
         if (Hii::readQuestionValue(question, storeBodies, value))
             values[question.questionId] = value;
+    }
 
+    QMap<UINT16, QTreeWidgetItem*> formItems;
+    for (size_t i = 0; i < database.questions.size(); i++) {
+        const Hii::Question & question = database.questions[i];
         QTreeWidgetItem* formItem = formItems.value(question.formId, NULL);
         if (!formItem) {
             QString title = question.formTitle;

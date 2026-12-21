@@ -18,6 +18,7 @@ WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
 #include <cstring>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(QT_CORE_LIB)
@@ -325,9 +326,13 @@ UString formatValue(const Question & question, const UINT64 value)
 }
 
 static bool evaluateExpression(const Expression & expression, const std::map<UINT16, UINT64> & values,
-                               bool & known)
+                               bool & known, const UINT32 depth = 0)
 {
     known = true;
+    if (depth > 64) {
+        known = false;
+        return false;
+    }
     switch (expression.op) {
         case TrueOp:    return true;
         case FalseOp:   return false;
@@ -363,7 +368,7 @@ static bool evaluateExpression(const Expression & expression, const std::map<UIN
                 return false;
             }
             bool operandKnown = true;
-            const bool value = evaluateExpression(expression.operands[0], values, operandKnown);
+            const bool value = evaluateExpression(expression.operands[0], values, operandKnown, depth + 1);
             known = operandKnown;
             return !value;
         }
@@ -372,7 +377,7 @@ static bool evaluateExpression(const Expression & expression, const std::map<UIN
             bool result = expression.op == AndOp;
             for (size_t i = 0; i < expression.operands.size(); i++) {
                 bool operandKnown = true;
-                const bool value = evaluateExpression(expression.operands[i], values, operandKnown);
+                const bool value = evaluateExpression(expression.operands[i], values, operandKnown, depth + 1);
                 if (!operandKnown)
                     known = false;
                 if (expression.op == AndOp)
@@ -420,11 +425,11 @@ static void pushExpression(std::vector<Expression> & stack, const Expression & e
             return;
         Expression node;
         node.op = expression.op;
-        node.operands.push_back(stack[stack.size() - 2]);
-        node.operands.push_back(stack[stack.size() - 1]);
+        node.operands.push_back(std::move(stack[stack.size() - 2]));
+        node.operands.push_back(std::move(stack[stack.size() - 1]));
         stack.pop_back();
         stack.pop_back();
-        stack.push_back(node);
+        stack.push_back(std::move(node));
         return;
     }
     if (expression.op == NotOp) {
@@ -432,9 +437,9 @@ static void pushExpression(std::vector<Expression> & stack, const Expression & e
             return;
         Expression node;
         node.op = NotOp;
-        node.operands.push_back(stack.back());
+        node.operands.push_back(std::move(stack.back()));
         stack.pop_back();
-        stack.push_back(node);
+        stack.push_back(std::move(node));
         return;
     }
     stack.push_back(expression);
@@ -1098,6 +1103,15 @@ Visibility evaluateVisibility(const Question & question, const std::map<UINT16, 
     Visibility visibility;
     visibility.state = Visible;
     visibility.unconditional = false;
+    bool haveDisable = false;
+    bool haveSuppress = false;
+    bool suppressUnconditional = false;
+    bool haveGray = false;
+    bool haveUnknown = false;
+    UString disableExpression;
+    UString suppressExpression;
+    UString grayExpression;
+    UString unknownExpression;
     for (size_t i = 0; i < question.scopes.size(); i++) {
         const Scope & scope = question.scopes[i];
         bool known = true;
@@ -1105,33 +1119,68 @@ Visibility evaluateVisibility(const Question & question, const std::map<UINT16, 
         const bool unconditional = scope.expression.op == TrueOp;
         if (unconditional)
             visibility.unconditional = true;
-        UString expression = expressionText(scope.expression, prompts);
-        if (scope.kind == SuppressScope && (unconditional || (known && result))) {
-            visibility.state = unconditional ? UnconditionallyHidden : ConditionallyHidden;
-            visibility.expression = expression;
-            visibility.reason = scopeKindName(scope.kind) + UString(" ") + expression;
-            if (unconditional)
-                visibility.reason = UString("Suppressed unconditionally (SuppressIf True)");
-            return visibility;
+        const UString expression = expressionText(scope.expression, prompts);
+        if (scope.kind == DisableScope) {
+            if (known && result && !haveDisable) {
+                haveDisable = true;
+                disableExpression = expression;
+            }
+            else if (!known && !haveUnknown) {
+                haveUnknown = true;
+                unknownExpression = expression;
+            }
         }
-        if (scope.kind == GrayOutScope && known && result) {
-            visibility.state = GrayedOut;
-            visibility.expression = expression;
-            visibility.reason = UString("Grayed out by ") + scopeKindName(scope.kind) + UString(" ") + expression;
+        else if (scope.kind == SuppressScope) {
+            if (unconditional || (known && result)) {
+                if (!haveSuppress || (unconditional && !suppressUnconditional)) {
+                    haveSuppress = true;
+                    suppressUnconditional = unconditional;
+                    suppressExpression = expression;
+                }
+            }
+            else if (!known && !haveUnknown) {
+                haveUnknown = true;
+                unknownExpression = expression;
+            }
         }
-        if (scope.kind == DisableScope && known && result) {
-            visibility.state = Disabled;
-            visibility.expression = expression;
-            visibility.reason = UString("Disabled by ") + scopeKindName(scope.kind) + UString(" ") + expression;
-            return visibility;
-        }
-        if (!known && visibility.state == Visible) {
-            visibility.state = UnknownVisibility;
-            visibility.expression = expression;
-            visibility.reason = UString("Visibility unknown: ") + expression;
+        else {
+            if (known && result && !haveGray) {
+                haveGray = true;
+                grayExpression = expression;
+            }
+            else if (!known && !haveUnknown) {
+                haveUnknown = true;
+                unknownExpression = expression;
+            }
         }
     }
-    if (visibility.state == Visible) {
+
+    // EDK II gives DisableIf priority over SuppressIf, which takes priority over GrayOutIf
+    if (haveDisable) {
+        visibility.state = Disabled;
+        visibility.expression = disableExpression;
+        visibility.reason =
+            UString("Disabled by ") + scopeKindName(DisableScope) + UString(" ") + disableExpression;
+    }
+    else if (haveSuppress) {
+        visibility.state = suppressUnconditional ? UnconditionallyHidden : ConditionallyHidden;
+        visibility.expression = suppressExpression;
+        visibility.reason = UString("Suppressed unconditionally (SuppressIf True)");
+        if (!suppressUnconditional)
+            visibility.reason = scopeKindName(SuppressScope) + UString(" ") + suppressExpression;
+    }
+    else if (haveGray) {
+        visibility.state = GrayedOut;
+        visibility.expression = grayExpression;
+        visibility.reason =
+            UString("Grayed out by ") + scopeKindName(GrayOutScope) + UString(" ") + grayExpression;
+    }
+    else if (haveUnknown) {
+        visibility.state = UnknownVisibility;
+        visibility.expression = unknownExpression;
+        visibility.reason = UString("Visibility unknown: ") + unknownExpression;
+    }
+    else {
         visibility.reason = UString("Visible");
     }
     return visibility;
@@ -1147,6 +1196,23 @@ static void collectQuestionIds(const Expression & expression, std::vector<UINT16
         ids.push_back(expression.questionId2);
     for (size_t i = 0; i < expression.operands.size(); i++)
         collectQuestionIds(expression.operands[i], ids, depth + 1);
+}
+
+static void collectQuestionCandidates(const Expression & expression, const UINT16 questionId,
+                                      std::vector<UINT64> & candidates, const UINT32 depth)
+{
+    if (depth > 64)
+        return;
+    if (expression.questionId == questionId) {
+        if (expression.op == EqIdValOp)
+            candidates.push_back(expression.constant);
+        else if (expression.op == EqIdValListOp) {
+            for (size_t i = 0; i < expression.values.size(); i++)
+                candidates.push_back(expression.values[i]);
+        }
+    }
+    for (size_t i = 0; i < expression.operands.size(); i++)
+        collectQuestionCandidates(expression.operands[i], questionId, candidates, depth + 1);
 }
 
 UString suggestVisibility(const Question & question, const std::map<UINT16, UINT64> & values,
@@ -1182,8 +1248,20 @@ UString suggestVisibility(const Question & question, const std::map<UINT16, UINT
                 candidates.push_back(0);
                 candidates.push_back(1);
             }
+            for (size_t j = 0; j < question.scopes.size(); j++)
+                collectQuestionCandidates(question.scopes[j].expression, ids[i], candidates, 0);
         }
+        std::sort(candidates.begin(), candidates.end());
+        candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
         for (size_t j = 0; j < candidates.size(); j++) {
+            if (controlling.valueSize > 0 && controlling.valueSize < 8) {
+                const UINT64 mask = (1ULL << (controlling.valueSize * 8)) - 1;
+                if ((candidates[j] & ~mask) != 0)
+                    continue;
+            }
+            if (controlling.valueType == ValueTypeNumeric
+                && (candidates[j] < controlling.minValue || candidates[j] > controlling.maxValue))
+                continue;
             if (values.find(ids[i]) != values.end() && values.find(ids[i])->second == candidates[j])
                 continue;
             std::map<UINT16, UINT64> changed = values;

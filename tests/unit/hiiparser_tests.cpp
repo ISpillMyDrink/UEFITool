@@ -290,4 +290,63 @@ TEST_CASE("visibility is unconditional for True and follows the varstore value o
     CHECK(str(unconditional).find("Unconditionally") != std::string::npos);
 }
 
+TEST_CASE("DisableIf wins over SuppressIf, and a negated condition suggests its value")
+{
+    Hii::Question question;
+    question.valueType = Hii::ValueTypeNumeric;
+    question.valueSize = 1;
+    question.minValue = 0;
+    question.maxValue = 255;
+    Hii::Scope suppress;
+    suppress.kind = Hii::SuppressScope;
+    suppress.expression.op = Hii::EqIdValOp;
+    suppress.expression.questionId = 0x200;
+    suppress.expression.constant = 1;
+    Hii::Scope disable;
+    disable.kind = Hii::DisableScope;
+    disable.expression.op = Hii::EqIdValOp;
+    disable.expression.questionId = 0x201;
+    disable.expression.constant = 2;
+    question.scopes.push_back(suppress);
+    question.scopes.push_back(disable);
+
+    std::map<UINT16, UINT64> values;
+    values[0x200] = 1;
+    values[0x201] = 2;
+    std::map<UINT16, UString> prompts;
+    prompts[0x200] = UString("First");
+    prompts[0x201] = UString("Second");
+    const Hii::Visibility disabled = Hii::evaluateVisibility(question, values, prompts);
+    CHECK(disabled.state == Hii::Disabled);
+    CHECK(str(disabled.reason).find("DisableIf") != std::string::npos);
+
+    Hii::Question hidden;
+    hidden.valueType = Hii::ValueTypeNumeric;
+    hidden.valueSize = 1;
+    hidden.minValue = 0;
+    hidden.maxValue = 255;
+    Hii::Scope notFive;
+    notFive.kind = Hii::SuppressScope;
+    notFive.expression.op = Hii::NotOp;
+    Hii::Expression equalsFive;
+    equalsFive.op = Hii::EqIdValOp;
+    equalsFive.questionId = 0x202;
+    equalsFive.constant = 5;
+    notFive.expression.operands.push_back(equalsFive);
+    hidden.scopes.push_back(notFive);
+    Hii::Question controlling;
+    controlling.valueType = Hii::ValueTypeNumeric;
+    controlling.valueSize = 1;
+    controlling.minValue = 0;
+    controlling.maxValue = 255;
+    controlling.prompt = UString("Mode");
+    std::map<UINT16, const Hii::Question*> questions;
+    questions[0x202] = &controlling;
+    values[0x202] = 0;
+    prompts[0x202] = UString("Mode");
+    const Hii::Visibility conditional = Hii::evaluateVisibility(hidden, values, prompts);
+    CHECK(conditional.state == Hii::ConditionallyHidden);
+    const UString hint = Hii::suggestVisibility(hidden, values, prompts, questions);
+    CHECK(str(hint).find("Change Mode to 5 to reveal it.") != std::string::npos);
+}
 }

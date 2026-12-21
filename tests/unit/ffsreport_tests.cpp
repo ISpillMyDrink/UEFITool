@@ -136,6 +136,30 @@ TEST_CASE("Identity fields decode the MSDM key, SMBIOS data and GbE MAC")
     CHECK(findIdentityFields(bogusModel).empty());
 }
 
+TEST_CASE("Identity fields in bytes of a compressed leaf are found without an image offset")
+{
+    TreeModel model;
+    const UModelIndex root =
+        model.addItem(0, Types::Section, EFI_SECTION_COMPRESSION, UString("Compressed"), UString(), UString(),
+                      UByteArray(), toBytes("compressed bytes"), UByteArray(), Fixed);
+    REQUIRE(root.isValid());
+    model.setUncompressedData(root, toBytes("decompressed bytes"));
+    model.setCompressed(root, true);
+    const UModelIndex leaf =
+        model.addItem(0, Types::Section, EFI_SECTION_RAW, UString("Raw section"), UString(), UString(),
+                      UByteArray(), toBytes(msdmTable("ABCDEFGHIJKLMNOPQRSTUVWXY")), UByteArray(), Fixed, root);
+    REQUIRE(leaf.isValid());
+    REQUIRE(model.compressed(leaf));
+
+    const std::vector<IdentityField> fields = findIdentityFields(model);
+    bool found = false;
+    for (size_t i = 0; i < fields.size(); i++) {
+        if (fields[i].category == "Windows" && str(fields[i].value) == "ABCDE-FGHIJ-KLMNO-PQRST-UVWXY")
+            found = !fields[i].hasOffset;
+    }
+    CHECK(found);
+}
+
 TEST_CASE("Comparing two images lists changed, moved, added and removed items")
 {
     const UByteArray left = toBytes(ffsVolume(std::vector<std::string>(
