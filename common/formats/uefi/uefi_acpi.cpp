@@ -34,10 +34,16 @@ USTATUS parseAcpiTableBody(ParserContext & context, const UModelIndex & index)
 
     while ((UINT64)offset + sizeof(EFI_ACPI_DESCRIPTION_HEADER) <= (UINT64)body.size()) {
         EFI_ACPI_DESCRIPTION_HEADER header;
-        if (!reader.read(offset, header)
-            || header.Length < sizeof(EFI_ACPI_DESCRIPTION_HEADER)
+        if (!reader.read(offset, header))
+            break;
+        UINT32 secondLength = 0;
+        const bool repeatsLength =
+            reader.read((UINT64)offset + offsetof(EFI_ACPI_DESCRIPTION_HEADER, Revision), secondLength)
+            && secondLength == header.Length;
+        if (header.Length < sizeof(EFI_ACPI_DESCRIPTION_HEADER)
             || !acpiSignatureValid(header.Signature)
-            || (UINT64)offset + header.Length > (UINT64)body.size())
+            || (UINT64)offset + header.Length > (UINT64)body.size()
+            || repeatsLength)
             break;
         tables.push_back(std::make_pair(offset, (UINT32)header.Length));
         offset += header.Length;

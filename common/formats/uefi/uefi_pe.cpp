@@ -15,6 +15,7 @@
 #include "uefi_pe.h"
 
 #include <algorithm>
+#include <set>
 #include <vector>
 
 #include "../../bytereader.h"
@@ -229,6 +230,7 @@ const UINT32 PE_RESOURCE_NAMED_OFFSET = 12;
 const UINT32 PE_RESOURCE_IDS_OFFSET = 14;
 const UINT32 PE_RESOURCE_MAX_DEPTH = 3;
 const UINT32 PE_RESOURCE_MAX_ENTRIES = 0x1000;
+const UINT32 PE_RESOURCE_MAX_TOTAL_ENTRIES = 0x10000;
 const UINT32 PE_RESOURCE_DIRECTORY_BIT = 0x80000000;
 const UINT32 PE_RESOURCE_OFFSET_MASK = 0x7FFFFFFF;
 
@@ -246,12 +248,17 @@ UINT32 peRead32(const UByteArray & data, const UINT32 offset)
     return value;
 }
 
-UString peUtf16(const UByteArray & data, const UINT32 offset, const UINT32 maxBytes)
+static UINT32 peUtf16ByteLength(const UByteArray & data, const UINT32 offset, const UINT32 maxBytes)
 {
     UINT32 length = 0;
     while (length + 1 < maxBytes && (data[(int)(offset + length)] != 0 || data[(int)(offset + length + 1)] != 0))
         length += 2;
-    return uFromUcs2(data.constData() + offset, length);
+    return length;
+}
+
+UString peUtf16(const UByteArray & data, const UINT32 offset, const UINT32 maxBytes)
+{
+    return uFromUcs2(data.constData() + offset, peUtf16ByteLength(data, offset, maxBytes));
 }
 
 struct PeVersionBlock {
@@ -276,7 +283,9 @@ bool peReadVersionBlock(const UByteArray & data, const UINT32 offset, const UINT
     if (block.length < PE_VERSION_BLOCK_HEADER_SIZE || (UINT64)offset + block.length > (UINT64)limit)
         return false;
     block.key = peUtf16(data, offset + PE_VERSION_KEY_OFFSET, block.length - PE_VERSION_KEY_OFFSET);
-    block.valueOffset = ALIGN4((UINT32)(offset + PE_VERSION_KEY_OFFSET + (block.key.length() + 1) * 2));
+    const UINT32 keyUnits =
+        peUtf16ByteLength(data, offset + PE_VERSION_KEY_OFFSET, block.length - PE_VERSION_KEY_OFFSET) / 2;
+    block.valueOffset = ALIGN4((UINT32)(offset + PE_VERSION_KEY_OFFSET + (keyUnits + 1) * 2));
     const UINT32 valueBytes =
         block.type == PE_VERSION_TEXT_TYPE ? (UINT32)block.valueLength * 2 : block.valueLength;
     if ((UINT64)block.valueOffset + valueBytes > (UINT64)offset + block.length)
@@ -325,28 +334,26 @@ bool peRvaToOffset(const std::vector<EFI_IMAGE_SECTION_HEADER> & sections, const
 
 void peWalkResource(const UByteArray & data, const UINT32 resourceBase, const UINT32 directoryOffset,
                     const int depth, const std::vector<EFI_IMAGE_SECTION_HEADER> & sections,
-                    std::vector<bool> & seen, PeVersionInfo & info)
+                    std::set<UINT32> & seen, UINT32 & entryBudget, PeVersionInfo & info)
 {
     const UINT64 absolute64 = (UINT64)resourceBase + directoryOffset;
     if (depth > (int)PE_RESOURCE_MAX_DEPTH || absolute64 + PE_RESOURCE_DIRECTORY_SIZE > (UINT64)data.size())
         return;
     const UINT32 absolute = (UINT32)absolute64;
-    if (seen.size() <= absolute)
-        seen.resize(absolute + 1, false);
-    if (seen[absolute])
+    if (!seen.insert(absolute).second)
         return;
-    seen[absolute] = true;
     const UINT16 named = peRead16(data, absolute + PE_RESOURCE_NAMED_OFFSET);
     const UINT16 ids = peRead16(data, absolute + PE_RESOURCE_IDS_OFFSET);
     const UINT32 count = std::min((UINT32)named + ids, PE_RESOURCE_MAX_ENTRIES);
-    for (UINT32 i = 0; i < count; i++) {
+    for (UINT32 i = 0; i < count && entryBudget > 0; i++, entryBudget--) {
         const UINT64 entry64 = (UINT64)absolute + PE_RESOURCE_DIRECTORY_SIZE + (UINT64)i * PE_RESOURCE_ENTRY_SIZE;
         if (entry64 + PE_RESOURCE_ENTRY_SIZE > (UINT64)data.size())
             break;
         const UINT32 entry = (UINT32)entry64;
         const UINT32 target = peRead32(data, entry + sizeof(UINT32));
         if (target & PE_RESOURCE_DIRECTORY_BIT)
-            peWalkResource(data, resourceBase, target & PE_RESOURCE_OFFSET_MASK, depth + 1, sections, seen, info);
+            peWalkResource(data, resourceBase, target & PE_RESOURCE_OFFSET_MASK, depth + 1, sections, seen,
+                           entryBudget, info);
         else {
             const UINT64 dataEntry64 = (UINT64)resourceBase + (target & PE_RESOURCE_OFFSET_MASK);
             if (dataEntry64 + PE_RESOURCE_DATA_ENTRY_SIZE > (UINT64)data.size())
@@ -419,8 +426,9 @@ bool peReadVersionInfo(const UByteArray & data, PeVersionInfo & info)
     if (!peRvaToOffset(sections, resource.VirtualAddress, resourceBase)
         || (UINT64)resourceBase + PE_RESOURCE_DIRECTORY_SIZE > (UINT64)data.size())
         return false;
-    std::vector<bool> seen;
-    peWalkResource(data, resourceBase, 0, 0, sections, seen, info);
+    std::set<UINT32> seen;
+    UINT32 entryBudget = PE_RESOURCE_MAX_TOTAL_ENTRIES;
+    peWalkResource(data, resourceBase, 0, 0, sections, seen, entryBudget, info);
     return !info.strings.empty() || !info.fileVersion.isEmpty() || !info.productVersion.isEmpty();
 }
 
