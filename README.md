@@ -1,8 +1,7 @@
 # UEFITool RS
 
 UEFITool RS is a repair-shop fork of UEFITool, a viewer and editor of firmware images conforming to UEFI Platform
-Interface (PI) Specifications. This fork is distributed separately from the upstream LongSoft repository. The
-command-line tool names and the engine keep the `UEFITool` names for compatibility.
+Interface (PI) Specifications. The command-line tool names and the engine keep the `UEFITool` names for compatibility.
 
 ![UEFITool RS icon](UEFITool/icons/uefitool_64x64.png "UEFITool RS icon")
 

@@ -1,10 +1,8 @@
 # UEFI Repair Guide audit
 
 Source: <https://github.com/ISpillMyDrink/UEFI-Repair-Guide/wiki>, wiki commit
-`a3a6a762e23207da961f92e0f9fb565d8a9bff54` (2026-07-18). The fork at
-<https://github.com/ISpillMyDrink/UEFITool> was checked as well: its last commit is a 2023 merge of
-`LongSoft/UEFITool` `new_engine` (`4abdc32`, parents `4e86082` and `a49a688`), and it adds no repair-specific
-code. Its Insyde extraction advice is superseded by the iFlash parser in this tree.
+`a3a6a762e23207da961f92e0f9fb565d8a9bff54` (2026-07-18). Its Insyde extraction advice is superseded by the
+iFlash parser in this tree.
 
 The guide is a wiki, not a specification. Before a claim is repeated in the program it is checked against the
 code and, where possible, against a parsed image. The in-app texts in `UEFITool/repairguide.cpp` are original
