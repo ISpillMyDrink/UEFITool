@@ -21,6 +21,10 @@ WITHOUTWARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
 #include "third-party/7z/7zCrc.h"
 #include "third-party/7z/Xz.h"
 #include "third-party/7z/XzCrc64.h"
+#include "utility.h"
+
+static const UInt32 SEVENZIP_MAX_FILES = 0x100000;
+static const UInt32 SEVENZIP_MAX_FOLDERS = 0x100000;
 
 // A 7z stream over bytes in memory, so an archive a parser found can be read without a temporary file
 struct MEMORY_STREAM {
@@ -87,14 +91,28 @@ static SRes memorySeqRead(ISeqInStreamPtr stream, void* buffer, size_t* size)
 struct MEMORY_SEQ_OUT {
     ISeqOutStream vt;
     UByteArray* data;
+    UINT64 limit;
+    bool overflow;
 };
 
 static size_t memorySeqWrite(ISeqOutStreamPtr stream, const void* buffer, size_t size)
 {
     MEMORY_SEQ_OUT* memory = const_cast<MEMORY_SEQ_OUT*>(reinterpret_cast<const MEMORY_SEQ_OUT*>(stream));
     UByteArray & out = *memory->data;
+    if ((UINT64)out.size() > memory->limit || (UINT64)size > memory->limit - (UINT64)out.size()) {
+        memory->overflow = true;
+        return 0;
+    }
     out += UByteArray(reinterpret_cast<const char*>(buffer), (int)size);
     return size;
+}
+
+static UINT64 outputLimit(const UINT64 compressedSize)
+{
+    // UByteArray and QString lengths are 32-bit signed, just like the decompressors' output cap
+    const UINT64 maxArraySize = 0x7FFFFFFFULL;
+    const UINT64 limit = maxDecompressedSize(compressedSize);
+    return limit < maxArraySize ? limit : maxArraySize;
 }
 
 USTATUS sevenZipXzDecompress(const UByteArray & compressed, UByteArray & decompressed)
@@ -112,6 +130,8 @@ USTATUS sevenZipXzDecompress(const UByteArray & compressed, UByteArray & decompr
     MEMORY_SEQ_OUT output;
     output.vt.Write = memorySeqWrite;
     output.data = &decompressed;
+    output.limit = outputLimit((UINT64)compressed.size());
+    output.overflow = false;
 
     CXzDecMtHandle decoder = XzDecMt_Create(&allocMain, &allocTemp);
     if (!decoder)
@@ -124,6 +144,10 @@ USTATUS sevenZipXzDecompress(const UByteArray & compressed, UByteArray & decompr
     const SRes result =
         XzDecMt_Decode(decoder, &props, NULL, 1, &output.vt, &input.vt, &stat, &multiThreaded, NULL);
     XzDecMt_Destroy(decoder);
+    if (output.overflow) {
+        decompressed.clear();
+        return U_XZ_DECOMPRESSION_FAILED;
+    }
     if (result == SZ_OK)
         return U_SUCCESS;
     decompressed.clear();
@@ -165,6 +189,21 @@ USTATUS sevenZipExtract(const UByteArray & archive, std::vector<SevenZipFile> & 
             return U_OUT_OF_MEMORY;
         if (result == SZ_ERROR_UNSUPPORTED)
             return U_NOT_IMPLEMENTED;
+        return U_INVALID_IMAGE;
+    }
+
+    const UInt64 outputCap = outputLimit((UINT64)archive.size());
+    bool withinLimit = database.NumFiles <= SEVENZIP_MAX_FILES && database.db.NumFolders <= SEVENZIP_MAX_FOLDERS;
+    UInt64 unpackedTotal = 0;
+    for (UInt32 folder = 0; withinLimit && folder < database.db.NumFolders; folder++) {
+        const UInt64 folderSize = SzAr_GetFolderUnpackSize(&database.db, folder);
+        if (folderSize > outputCap - unpackedTotal)
+            withinLimit = false;
+        else
+            unpackedTotal += folderSize;
+    }
+    if (!withinLimit) {
+        SzArEx_Free(&database, &allocMain);
         return U_INVALID_IMAGE;
     }
 

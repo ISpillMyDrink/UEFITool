@@ -170,9 +170,9 @@ int main(int argc, char* argv[])
 
     // Diff mode takes the two images instead of an image and a mode
     if (diff) {
-        if (argc != DIFF_ARGUMENT_COUNT)
+        if ((int)args.size() != DIFF_ARGUMENT_COUNT)
             return fail(U_INVALID_PARAMETER, UString("--diff needs exactly two image files"));
-        return diffImages(getAbsPath(argv[1]), getAbsPath(argv[2]), bruteForce);
+        return diffImages(getAbsPath(args[1]), getAbsPath(args[2]), bruteForce);
     }
 
     // Check that input file exists
