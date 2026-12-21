@@ -32,6 +32,9 @@
 #include "../uefi/uefi_section.h"
 
 #define PFAT_HEADER_TOKEN_COUNT                3
+#define PFAT_FILE_COUNT_LIMIT                  1024
+// Vendor tools trim or pad a few bytes of a compressed module stream; bound the zero fill made for the trim
+#define UCP_TRAILING_PADDING_LIMIT             0x100
 #define INTEL_BIOS_GUARD_SIGNATURE_RSA3K_TYPE  3
 #define RSA2K_KEY_BITS                         2048
 #define RSA3K_KEY_BITS                         3072
@@ -179,7 +182,7 @@ static void parsePfatHeaderText(const std::string & text, std::vector<PFAT_FILE_
 {
     size_t lineStart = 0;
     bool firstLine = true;
-    while (lineStart < text.size()) {
+    while (lineStart < text.size() && files.size() < PFAT_FILE_COUNT_LIMIT) {
         size_t lineEnd = text.find('\n', lineStart);
         if (lineEnd == std::string::npos)
             lineEnd = text.size();
@@ -259,8 +262,8 @@ static USTATUS parseInsydeIflash(ParserContext & context, const UByteArray & buf
             || (UINT64)offset + INSYDE_IFLASH_HEADER_SIZE + image.header.TotalSize > (UINT64)buffer.size()) {
             if (images.empty()) {
                 context.msgError(VendorUpdateMessages::InsydeIflashSizeInvalid,
-                                 usprintf("%s: Insyde iFlash image size of %Xh (%u) bytes is invalid",
-                                          __FUNCTION__, image.header.TotalSize, image.header.TotalSize));
+                                 usprintf("Insyde iFlash image size of %Xh (%u) bytes is invalid",
+                                          image.header.TotalSize, image.header.TotalSize));
                 return U_INVALID_CAPSULE;
             }
             break;
@@ -361,9 +364,9 @@ static USTATUS parseAmiPfat(ParserContext & context, const UByteArray & buffer, 
     if (header.Size < sizeof(AMI_PFAT_HEADER) + AMI_PFAT_HEADER_TEXT.size()
         || header.Size > (UINT32)buffer.size()
         || buffer.mid(sizeof(AMI_PFAT_HEADER), AMI_PFAT_HEADER_TEXT.size()) != AMI_PFAT_HEADER_TEXT) {
-        context.msgError(VendorUpdateMessages::AmiPfatHeaderSizeInvalid,
-                         usprintf("%s: AMI BIOS Guard PFAT header size of %Xh (%u) bytes is invalid", __FUNCTION__,
-                                  header.Size, header.Size));
+        context.msgError(
+            VendorUpdateMessages::AmiPfatHeaderSizeInvalid,
+            usprintf("AMI BIOS Guard PFAT header size of %Xh (%u) bytes is invalid", header.Size, header.Size));
         return U_INVALID_CAPSULE;
     }
 
@@ -372,9 +375,10 @@ static USTATUS parseAmiPfat(ParserContext & context, const UByteArray & buffer, 
                            (size_t)header.Size - sizeof(AMI_PFAT_HEADER));
     std::vector<PFAT_FILE_INFO> files;
     parsePfatHeaderText(headerText, files);
-    UINT32 declaredBlocks = 0;
+    UINT64 declaredBlockCount = 0;
     for (size_t i = 0; i < files.size(); i++)
-        declaredBlocks += files[i].blockCount;
+        declaredBlockCount += files[i].blockCount;
+    const UINT32 declaredBlocks = declaredBlockCount > UINT32_MAX ? UINT32_MAX : (UINT32)declaredBlockCount;
 
     const UByteArray body = buffer.mid(header.Size);
     UString info;
@@ -395,7 +399,7 @@ static USTATUS parseAmiPfat(ParserContext & context, const UByteArray & buffer, 
     std::vector<std::vector<UINT32>> fileBlockOffsets(files.size());
     UINT32 blockOffset = header.Size;
     UINT32 blockNumber = 0;
-    UINT32 fileIndex = 0;
+    UINT32 fileIndex = UINT32_MAX;
     UINT32 fileBlock = 0;
     while (blockOffset < (UINT32)buffer.size()) {
         // Bytes after the last block may be another PFAT, such as the OOB data of a flash tool, or padding
@@ -417,10 +421,10 @@ static USTATUS parseAmiPfat(ParserContext & context, const UByteArray & buffer, 
             context.model->addItem(blockOffset, Types::Padding, getPaddingType(rest), UString("Padding"),
                                    UString(), UString(), UByteArray(), rest, UByteArray(), Fixed, index);
             if (blockNumber < declaredBlocks && !files.empty()) {
-                context.msgError(VendorUpdateMessages::PfatBlockInvalid,
-                                 usprintf("%s: PFAT block %u is missing or invalid at offset %Xh", __FUNCTION__,
-                                          blockNumber, blockOffset),
-                                 index);
+                context.msgError(
+                    VendorUpdateMessages::PfatBlockInvalid,
+                    usprintf("PFAT block %u is missing or invalid at offset %Xh", blockNumber, blockOffset),
+                    index);
             }
             break;
         }
@@ -462,15 +466,13 @@ static USTATUS parseAmiPfat(ParserContext & context, const UByteArray & buffer, 
             }
             if (signatureLength == 0) {
                 signatureLength = INTEL_BIOS_GUARD_SIGNATURE_HEADER_SIZE + INTEL_BIOS_GUARD_SIGNATURE_RSA3K_SIZE;
-                context.msgError(VendorUpdateMessages::PfatBlockSignatureSizeUnknown,
-                                 usprintf("%s: PFAT block %u signature size is unknown, assuming 3072 bits",
-                                          __FUNCTION__, blockNumber),
-                                 index);
+                context.msgError(
+                    VendorUpdateMessages::PfatBlockSignatureSizeUnknown,
+                    usprintf("PFAT block %u signature size is unknown, assuming 3072 bits", blockNumber), index);
             }
             if ((UINT64)blockEnd + signatureLength > (UINT64)buffer.size()) {
                 context.msgError(VendorUpdateMessages::PfatBlockSignatureCut,
-                                 usprintf("%s: PFAT block %u signature runs past the end of the file",
-                                          __FUNCTION__, blockNumber),
+                                 usprintf("PFAT block %u signature runs past the end of the file", blockNumber),
                                  index);
                 const UINT32 available = (UINT32)buffer.size() - blockEnd;
                 signatureLength = available > INTEL_BIOS_GUARD_SIGNATURE_HEADER_SIZE ? available : 0;
@@ -481,7 +483,7 @@ static USTATUS parseAmiPfat(ParserContext & context, const UByteArray & buffer, 
         // Name the block after its file, and say which of the file's blocks it is
         UString fileName;
         UINT32 remaining = blockNumber;
-        fileIndex = 0;
+        fileIndex = UINT32_MAX;
         fileBlock = 0;
         for (size_t i = 0; i < files.size(); i++) {
             if (remaining < files[i].blockCount) {
@@ -552,15 +554,14 @@ static USTATUS parseAmiPfat(ParserContext & context, const UByteArray & buffer, 
         blockNumber++;
     }
 
-    if (!files.empty() && blockNumber != declaredBlocks)
+    if (!files.empty() && (UINT64)blockNumber != declaredBlockCount)
         context.msgError(VendorUpdateMessages::PfatBlockCountMismatch,
-                         usprintf("%s: PFAT header names %u blocks, the file holds %u", __FUNCTION__,
-                                  declaredBlocks, blockNumber),
+                         usprintf("PFAT header names %u blocks, the file holds %u", declaredBlocks, blockNumber),
                          index);
 
     // The blocks of the files without the backup flag make up the primary flash image, in header order. It is
     // kept as uncompressed data of a zero-size item, because its bytes are not contiguous in the update file
-    if (context.virtualViews && !files.empty() && blockNumber == declaredBlocks && blockNumber > 0) {
+    if (context.virtualViews && !files.empty() && (UINT64)blockNumber == declaredBlockCount && blockNumber > 0) {
         UByteArray primary;
         UINT32 primaryFiles = 0;
         UINT32 backupFiles = 0;
@@ -771,9 +772,9 @@ static USTATUS parseAmiUcp(ParserContext & context, const UByteArray & buffer, c
         && header.ModuleSize <= (UINT32)buffer.size();
     const bool hasTag = (UINT32)buffer.size() > UCP_MODULE_HEADER_SIZE && buffer[UCP_MODULE_HEADER_SIZE] == '@';
     if (!sizeFits || !hasTag) {
-        context.msgError(VendorUpdateMessages::AmiUcpModuleSizeInvalid,
-                         usprintf("%s: AMI UCP module size of %Xh (%u) bytes is invalid", __FUNCTION__,
-                                  header.ModuleSize, header.ModuleSize));
+        context.msgError(
+            VendorUpdateMessages::AmiUcpModuleSizeInvalid,
+            usprintf("AMI UCP module size of %Xh (%u) bytes is invalid", header.ModuleSize, header.ModuleSize));
         return U_INVALID_CAPSULE;
     }
 
@@ -786,7 +787,7 @@ static USTATUS parseAmiUcp(ParserContext & context, const UByteArray & buffer, c
     else {
         info += UString(", invalid");
         context.msgError(VendorUpdateMessages::AmiUcpChecksumInvalid,
-                         usprintf("%s: AMI UCP module checksum is invalid", __FUNCTION__));
+                         UString("AMI UCP module checksum is invalid"));
         return U_INVALID_CAPSULE;
     }
 
@@ -834,25 +835,27 @@ static USTATUS parseAmiUcp(ParserContext & context, const UByteArray & buffer, c
         bool compressed = moduleFile.CompressSize != moduleFile.OriginalSize;
         bool decompressed = false;
         if (compressed) {
-            UByteArray compressedData = buffer.mid(offset + UCP_MODULE_HEADER_SIZE, sizeof(UAF_MODULE));
-            UINT32 copySize = (UINT32)payload.size();
-            if (moduleFile.CompressSize < copySize)
-                copySize = moduleFile.CompressSize;
-            compressedData += payload.left(copySize);
-            if (copySize < moduleFile.CompressSize)
-                compressedData += UByteArray(moduleFile.CompressSize - copySize, '\x00');
-
-            UINT8 algorithm = COMPRESSION_ALGORITHM_UNKNOWN;
-            UINT32 dictionarySize = 0;
-            if (decompress(compressedData, EFI_STANDARD_COMPRESSION, algorithm, dictionarySize, content)
-                    == U_SUCCESS
-                && (UINT32)content.size() == moduleFile.OriginalSize)
-                decompressed = true;
-            else {
+            const UINT32 payloadSize = (UINT32)payload.size();
+            const bool paddedWithinLimit = moduleFile.CompressSize <= payloadSize
+                || moduleFile.CompressSize - payloadSize <= UCP_TRAILING_PADDING_LIMIT;
+            if (paddedWithinLimit) {
+                UByteArray compressedData = buffer.mid(offset + UCP_MODULE_HEADER_SIZE, sizeof(UAF_MODULE));
+                const UINT32 copySize =
+                    moduleFile.CompressSize < payloadSize ? (UINT32)moduleFile.CompressSize : payloadSize;
+                compressedData += payload.left(copySize);
+                if (copySize < moduleFile.CompressSize)
+                    compressedData += UByteArray((int)(moduleFile.CompressSize - copySize), '\x00');
+                UINT8 algorithm = COMPRESSION_ALGORITHM_UNKNOWN;
+                UINT32 dictionarySize = 0;
+                if (decompress(compressedData, EFI_STANDARD_COMPRESSION, algorithm, dictionarySize, content)
+                        == U_SUCCESS
+                    && (UINT32)content.size() == moduleFile.OriginalSize)
+                    decompressed = true;
+            }
+            if (!decompressed) {
                 content.clear();
                 context.msgError(VendorUpdateMessages::AmiUcpDecompressionFailed,
-                                 UString("parseAmiUcp: ") + moduleTag + UString(" module decompression failed"),
-                                 index);
+                                 UString("Decompression of ") + moduleTag + UString(" module failed"), index);
             }
         }
         else {
@@ -903,8 +906,7 @@ static USTATUS parseAmiUcp(ParserContext & context, const UByteArray & buffer, c
 
         if (moduleSum != 0)
             context.msgError(VendorUpdateMessages::AmiUcpModuleChecksumInvalid,
-                             UString("parseAmiUcp: ") + moduleTag + UString(" module checksum is invalid"),
-                             moduleIndex);
+                             UString("The ") + moduleTag + UString(" module checksum is invalid"), moduleIndex);
 
         // A compressed module carries its data decompressed, which the tree contract treats like a compressed
         // section: children tile the decompressed bytes from the end of the module header
@@ -944,8 +946,7 @@ static USTATUS parseAmiUcp(ParserContext & context, const UByteArray & buffer, c
         context.model->addItem(offset, Types::Padding, getPaddingType(rest), UString("Padding"), UString(),
                                UString(), UByteArray(), rest, UByteArray(), Fixed, index);
         context.msgError(VendorUpdateMessages::AmiUcpModuleInvalid,
-                         usprintf("%s: AMI UCP module at offset %Xh is invalid, the rest is kept as data",
-                                  __FUNCTION__, offset),
+                         usprintf("AMI UCP module at offset %Xh is invalid, the rest is kept as data", offset),
                          index);
     }
 
@@ -1096,8 +1097,7 @@ static USTATUS parsePhoenixTdk(ParserContext & context, const UByteArray & buffe
         const TDK_RANGE & range = ranges[i];
         if (range.start < expected) {
             context.msgError(VendorUpdateMessages::PhoenixTdkOverlap,
-                             usprintf("%s: Phoenix TDK item at offset %Xh overlaps the one before it",
-                                      __FUNCTION__, range.start),
+                             usprintf("Phoenix TDK item at offset %Xh overlaps the one before it", range.start),
                              wrapper);
             continue;
         }
@@ -1155,9 +1155,8 @@ static USTATUS parsePhoenixTdk(ParserContext & context, const UByteArray & buffe
                     }
                 }
                 if (!decompressed) {
-                    context.msgError(
-                        VendorUpdateMessages::PhoenixTdkLzmaFailed,
-                        UString("parsePhoenixTdk: LZMA decompression of ") + name + UString(" failed"), wrapper);
+                    context.msgError(VendorUpdateMessages::PhoenixTdkLzmaFailed,
+                                     UString("LZMA decompression of ") + name + UString(" failed"), wrapper);
                     content.clear();
                 }
             }
@@ -1269,7 +1268,8 @@ static bool dellPfsSectionAt(const UByteArray & buffer, const UINT32 signaturePo
         return false;
 
     UINT32 compressedSize = 0;
-    memcpy(&compressedSize, header.constData(), sizeof(compressedSize));
+    if (!ByteReader(header).read(0, compressedSize))
+        return false;
     const UINT32 compressedStart = signaturePos + DELL_PFS_ZLIB_HEADER_OFFSET;
     if ((UINT64)compressedStart + compressedSize + DELL_PFS_ZLIB_FOOTER_SIZE > (UINT64)buffer.size())
         return false;
@@ -1280,8 +1280,7 @@ static bool dellPfsSectionAt(const UByteArray & buffer, const UINT32 signaturePo
         || footer[footerXorOffset] != (char)xor8(footer, 0, footerXorOffset))
         return false;
     UINT32 footerSize = 0;
-    memcpy(&footerSize, footer.constData(), sizeof(footerSize));
-    if (footerSize != compressedSize)
+    if (!ByteReader(footer).read(0, footerSize) || footerSize != compressedSize)
         return false;
 
     section.start = start;
@@ -1331,8 +1330,7 @@ static void parseDellPfsNameInfo(const UByteArray & data, std::vector<PFS_NAME_I
     UINT32 offset = 0;
     while ((UINT64)offset + DELL_PFS_INFO_SIZE + DELL_PFS_NAME_SIZE <= (UINT64)data.size()) {
         UINT32 infoVersion = 0;
-        memcpy(&infoVersion, data.constData() + offset, sizeof(infoVersion));
-        if (infoVersion != 1)
+        if (!ByteReader(data).read(offset, infoVersion) || infoVersion != 1)
             break;
         DELL_PFS_INFO info;
         if (!ByteReader(data).read(offset, info))
@@ -1438,7 +1436,7 @@ static USTATUS parseDellPfsVolume(ParserContext & context, const UByteArray & bu
         return U_OUT_OF_RESOURCES;
     if (footer.Checksum != crc)
         context.msgError(VendorUpdateMessages::DellPfsPayloadChecksumInvalid,
-                         usprintf("%s: Dell PFS payload checksum is invalid", __FUNCTION__), index);
+                         UString("Dell PFS payload checksum is invalid"), index);
 
     // Read the name information first, so the entries can take their names from it
     std::vector<PFS_NAME_INFO> names;
@@ -1470,10 +1468,10 @@ static USTATUS parseDellPfsVolume(ParserContext & context, const UByteArray & bu
             context.model->addItem(DELL_PFS_VOLUME_HEADER_SIZE + entryOffset, Types::Padding, getPaddingType(rest),
                                    UString("Padding"), UString(), UString(), UByteArray(), rest, UByteArray(),
                                    Fixed, index);
-            context.msgError(VendorUpdateMessages::DellPfsEntryInvalid,
-                             usprintf("%s: Dell PFS entry at offset %Xh is invalid, the rest is kept as data",
-                                      __FUNCTION__, entryOffset),
-                             index);
+            context.msgError(
+                VendorUpdateMessages::DellPfsEntryInvalid,
+                usprintf("Dell PFS entry at offset %Xh is invalid, the rest is kept as data", entryOffset), index);
+            entryOffset = (UINT32)payload.size();
             break;
         }
 
@@ -1618,8 +1616,7 @@ static USTATUS parseDellPfsSections(ParserContext & context, const UByteArray & 
         const DELL_PFS_SECTION & section = sections[i];
         if (section.start < expected) {
             context.msgError(VendorUpdateMessages::DellPfsSectionOverlap,
-                             usprintf("%s: Dell PFS section at offset %Xh overlaps the one before it",
-                                      __FUNCTION__, section.start),
+                             usprintf("Dell PFS section at offset %Xh overlaps the one before it", section.start),
                              parent);
             continue;
         }
@@ -1656,8 +1653,7 @@ static USTATUS parseDellPfsSections(ParserContext & context, const UByteArray & 
             return U_OUT_OF_RESOURCES;
         if (result != U_SUCCESS) {
             context.msgError(VendorUpdateMessages::DellPfsZlibFailed,
-                             UString("parseDellPfsSections: zlib decompression failed with error ")
-                                 + errorCodeToUString(result),
+                             UString("Zlib decompression failed with error ") + errorCodeToUString(result),
                              sectionIndex);
         }
         else {
@@ -1735,8 +1731,11 @@ static bool dellPkgTarNumber(const UByteArray & tar, const UINT32 offset, const 
     const UINT8* field = reinterpret_cast<const UINT8*>(tar.constData()) + offset;
     if (field[0] & 0x80) {
         value = field[0] & TAR_BASE256_MASK;
-        for (UINT32 i = 1; i < length; i++)
+        for (UINT32 i = 1; i < length; i++) {
+            if (value > (UINT64_MAX >> 8))
+                return false;
             value = (value << 8) | field[i];
+        }
         return true;
     }
 
@@ -1751,7 +1750,10 @@ static bool dellPkgTarNumber(const UByteArray & tar, const UINT32 offset, const 
         }
         if (c < '0' || c > '7')
             return false;
-        value = value * 8 + (c - '0');
+        const UINT64 digit = (UINT64)(c - '0');
+        if (value > (UINT64_MAX - digit) / 8)
+            return false;
+        value = value * 8 + digit;
         any = true;
     }
     return any;
@@ -1813,15 +1815,20 @@ static UString dellPkgPaxPath(const UByteArray & data)
 {
     UINT32 offset = 0;
     while ((UINT64)offset + 2 <= (UINT64)data.size()) {
-        UINT32 length = 0;
+        UINT64 length = 0;
         UINT32 i = offset;
         while (i < (UINT32)data.size() && data[i] >= '0' && data[i] <= '9') {
-            length = length * TAR_PAX_DECIMAL_BASE + (UINT32)(data[i] - '0');
+            const UINT64 digit = (UINT64)(data[i] - '0');
+            if (digit > (UINT64)data.size() || length > ((UINT64)data.size() - digit) / TAR_PAX_DECIMAL_BASE) {
+                length = 0;
+                break;
+            }
+            length = length * TAR_PAX_DECIMAL_BASE + digit;
             i++;
         }
         if (length < TAR_PAX_RECORD_MIN_SIZE || (UINT64)offset + length > (UINT64)data.size())
             break;
-        const UINT32 recordEnd = offset + length;
+        const UINT32 recordEnd = offset + (UINT32)length;
         if (i < recordEnd && data[i] == ' ') {
             const UINT32 keyStart = i + 1;
             UINT32 valueStart = keyStart;
@@ -1941,8 +1948,7 @@ static USTATUS parseDellPkg(ParserContext & context, const UByteArray & buffer, 
         const DELL_PKG_SECTION & section = sections[i];
         if (section.start < expected) {
             context.msgError(VendorUpdateMessages::DellPkgSectionOverlap,
-                             usprintf("%s: Dell PKG section at offset %Xh overlaps the one before it",
-                                      __FUNCTION__, section.start),
+                             usprintf("Dell PKG section at offset %Xh overlaps the one before it", section.start),
                              wrapper);
             continue;
         }
@@ -1972,8 +1978,7 @@ static USTATUS parseDellPkg(ParserContext & context, const UByteArray & buffer, 
             const USTATUS result = parseDellPkgTar(context, tars[i], 0, sectionIndex);
             if (result)
                 context.msgError(VendorUpdateMessages::DellPkgTarFailed,
-                                 UString("parseDellPkg: TAR parsing failed with error ")
-                                     + errorCodeToUString(result),
+                                 UString("TAR parsing failed with error ") + errorCodeToUString(result),
                                  sectionIndex);
         }
         expected = section.end;
@@ -2008,22 +2013,22 @@ static USTATUS parseDellPkgTar(ParserContext & context, const UByteArray & tar, 
         UINT64 dataSize = 0;
         UINT8 type = 0;
         if (!dellPkgTarHeaderAt(tar, offset, dataSize, type)) {
-            context.msgError(VendorUpdateMessages::DellPkgTarHeaderInvalid,
-                             usprintf("%s: TAR header at offset %Xh is invalid, the rest is kept as data",
-                                      __FUNCTION__, offset + localOffset),
-                             parent);
+            context.msgError(
+                VendorUpdateMessages::DellPkgTarHeaderInvalid,
+                usprintf("TAR header at offset %Xh is invalid, the rest is kept as data", offset + localOffset),
+                parent);
             break;
         }
 
         const UINT32 dataStart = offset + DELL_PKG_TAR_BLOCK_SIZE;
-        const UINT64 padded = (dataSize + DELL_PKG_TAR_BLOCK_SIZE - 1) & ~(UINT64)(DELL_PKG_TAR_BLOCK_SIZE - 1);
         const UINT64 available = (UINT64)tar.size() - dataStart;
-        UINT64 dataLength64 = dataSize;
-        if (dataLength64 > available)
-            dataLength64 = available;
-        UINT64 paddedLength64 = padded;
-        if (paddedLength64 > available)
-            paddedLength64 = available;
+        const UINT64 dataLength64 = dataSize > available ? available : dataSize;
+        UINT64 paddedLength64 = available;
+        if (dataSize <= available) {
+            const UINT64 padded =
+                (dataSize + DELL_PKG_TAR_BLOCK_SIZE - 1) & ~(UINT64)(DELL_PKG_TAR_BLOCK_SIZE - 1);
+            paddedLength64 = padded < available ? padded : available;
+        }
         const UINT32 dataLength = (UINT32)dataLength64;
         const UINT32 paddedLength = (UINT32)paddedLength64;
         const UByteArray data = tar.mid(dataStart, dataLength);
@@ -2260,8 +2265,7 @@ static USTATUS parseDellPkgCab(ParserContext & context, const UByteArray & cab, 
     std::vector<DELL_CAB_MEMBER> members;
     const USTATUS result = dellPkgCabExtract(cab, members);
     if (result) {
-        UString message =
-            UString("parseDellPkgCab: CAB extraction failed with error ") + errorCodeToUString(result);
+        UString message = UString("CAB extraction failed with error ") + errorCodeToUString(result);
         if (result == U_NOT_IMPLEMENTED)
             message += UString(", the CAB uses an unsupported compression method");
         context.msgError(VendorUpdateMessages::DellPkgCabFailed, message, parent);
@@ -2343,7 +2347,7 @@ static USTATUS parseInsydeSfx(ParserContext & context, const UByteArray & buffer
     }
     if (!archive.startsWith(sevenZipSignature)) {
         context.msgError(VendorUpdateMessages::InsydeSfxSignatureInvalid,
-                         usprintf("%s: Insyde SFX archive signature is invalid", __FUNCTION__));
+                         UString("Insyde SFX archive signature is invalid"));
         return U_INVALID_CAPSULE;
     }
 
@@ -2355,9 +2359,9 @@ static USTATUS parseInsydeSfx(ParserContext & context, const UByteArray & buffer
         const ByteReader archiveReader(archive);
         const bool headerRead = archiveReader.read(SEVEN_ZIP_NEXT_HEADER_OFFSET, headerOffset)
             && archiveReader.read(SEVEN_ZIP_NEXT_HEADER_SIZE_OFFSET, headerSize);
-        const UINT64 end = 0x20 + headerOffset + headerSize;
-        if (headerRead && end > 0 && end <= (UINT64)archive.size())
-            archiveEnd = end;
+        const UINT64 payloadSize = (UINT64)archive.size() - 0x20;
+        if (headerRead && headerOffset <= payloadSize && headerSize <= payloadSize - headerOffset)
+            archiveEnd = 0x20 + headerOffset + headerSize;
     }
 
     std::vector<SevenZipFile> files;
@@ -2410,6 +2414,8 @@ static USTATUS parseInsydeSfx(ParserContext & context, const UByteArray & buffer
                 offsets[i], Types::InsydeSfxFile, 0, UString("SFX file"), fileName,
                 usprintf("Size: %Xh (%u)", (UINT32)files[i].data.size(), (UINT32)files[i].data.size()),
                 UByteArray(), files[i].data, UByteArray(), Fixed, sfxIndex);
+            if (!fileIndex.isValid())
+                return U_OUT_OF_RESOURCES;
 
             UModelIndex nestedIndex;
             if (files[i].data.startsWith(UByteArray("MZ", 2))) {
@@ -2424,16 +2430,14 @@ static USTATUS parseInsydeSfx(ParserContext & context, const UByteArray & buffer
                 (void)parseInsydeIflash(context, files[i].data, 0, fileIndex, nestedIndex);
             else if (files[i].data.startsWith(PHOENIX_TDK_SIGNATURE))
                 (void)parsePhoenixTdk(context, files[i].data, 0, fileIndex, nestedIndex);
-            else if (files[i].data.startsWith(DELL_PFS_VOLUME_HEADER_TAG)
-                     || files[i].data.startsWith(DELL_PFS_SECTION_SIGNATURE))
+            else if (files[i].data.startsWith(DELL_PFS_SECTION_SIGNATURE))
                 (void)parseDellPfs(context, files[i].data, 0, fileIndex, nestedIndex);
             else if (hasFirmwareSuffix(fileName))
                 (void)parseImage(context, files[i].data, 0, fileIndex, nestedIndex);
         }
     }
     else {
-        UString message =
-            UString("parseInsydeSfx: 7-Zip extraction failed with error ") + errorCodeToUString(result);
+        UString message = UString("7-Zip extraction failed with error ") + errorCodeToUString(result);
         if (result == U_NOT_IMPLEMENTED)
             message += UString(", the archive is encrypted or uses an unsupported method");
         context.msgError(VendorUpdateMessages::InsydeSfxExtractFailed, message, sfxIndex);
@@ -2505,10 +2509,8 @@ USTATUS parseVendorUpdate(ParserContext & context, const UByteArray & buffer, co
     if (!child.isValid()) {
         context.model->addItem(embeddedOffset, Types::Padding, getPaddingType(update), UString("Padding"),
                                UString(), UString(), UByteArray(), update, UByteArray(), Fixed, wrapper);
-        context.msgError(
-            VendorUpdateMessages::VendorUpdateUnparsed,
-            usprintf("%s: vendor update at offset %Xh could not be parsed", __FUNCTION__, embeddedOffset),
-            wrapper);
+        context.msgError(VendorUpdateMessages::VendorUpdateUnparsed,
+                         usprintf("Vendor update at offset %Xh could not be parsed", embeddedOffset), wrapper);
         index = wrapper;
         return U_SUCCESS;
     }

@@ -21,6 +21,7 @@
 #include "../../ffsparser.h"
 #include "../../parserinvariants.h"
 #include "../../treemodel.h"
+#include "../../third-party/zlib/zlib.h"
 #include "../../types.h"
 #include "../uefi/uefi_file.h"
 #include "../uefi/uefi_section.h"
@@ -132,6 +133,55 @@ TEST_CASE("A PFAT update assembles its primary files into the full SPI image as 
     CHECK(model.hasEmptyBody(full));
     const std::string expected = descriptor + bios;
     CHECK(model.uncompressedData(full) == UByteArray(expected.data(), (int)expected.size()));
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("An invalid Dell PFS entry leaves the rest as one padding item")
+{
+    const std::string payload("\xFF\xFF\xFF\xFF", 4);
+    std::string file(DELL_PFS_VOLUME_HEADER_SIZE, '\0');
+    file.replace(0, 8, "PFS.HDR.");
+    put(file, 8, 1, 4);
+    put(file, 0x0C, payload.size(), 4);
+    file += payload;
+    std::string footer(DELL_PFS_VOLUME_FOOTER_SIZE, '\0');
+    put(footer, 0, payload.size(), 4);
+    const UINT32 crc = (UINT32)~crc32(0, reinterpret_cast<const Bytef*>(payload.data()), (uInt)payload.size());
+    put(footer, 4, crc, 4);
+    footer.replace(8, 8, "PFS.FTR.");
+    file += footer;
+
+    const UByteArray image = toBytes(file);
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    REQUIRE(countItems(model, Types::DellPfsVolume) == 1);
+    CHECK(hasMessage(parser, "Dell PFS entry at offset 0h is invalid"));
+    CHECK(ParserInvariants(&model).verify(image).empty());
+}
+
+TEST_CASE("A UCP module with an oversized compressed size is refused without allocation")
+{
+    const size_t payloadSize = 8;
+    const size_t moduleSize = UCP_MODULE_FILE_HEADER_SIZE + payloadSize;
+    const size_t totalSize = UCP_MODULE_HEADER_SIZE + moduleSize;
+    std::string file(totalSize, '\0');
+    file.replace(0, 4, "@UAF");
+    put(file, 4, totalSize, 4);
+    file.replace(UCP_MODULE_HEADER_SIZE, 4, "@UII");
+    put(file, UCP_MODULE_HEADER_SIZE + 4, moduleSize, 4);
+    put(file, UCP_MODULE_HEADER_SIZE + 0x10, 0x7FFFFFF0U, 4);
+    put(file, UCP_MODULE_HEADER_SIZE + 0x14, 0x100, 4);
+    file.replace(UCP_MODULE_HEADER_SIZE + UCP_MODULE_FILE_HEADER_SIZE, payloadSize, std::string(payloadSize, 'z'));
+    putUcpChecksum(file, UCP_MODULE_HEADER_SIZE, moduleSize);
+    putUcpChecksum(file, 0, totalSize);
+
+    const UByteArray image = toBytes(file);
+    TreeModel model;
+    FfsParser parser(&model);
+    REQUIRE(parser.parse(image) == U_SUCCESS);
+    CHECK(firstItem(model, Types::UcpModule).isValid());
+    CHECK(hasMessage(parser, "Decompression of @UII module failed"));
     CHECK(ParserInvariants(&model).verify(image).empty());
 }
 
