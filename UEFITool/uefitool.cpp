@@ -173,6 +173,22 @@ static int countAllItems(const TreeModel* tree, const QModelIndex & index)
     return count;
 }
 
+static bool isReplacedOldItem(const TreeModel* tree, const QModelIndex & index)
+{
+    const QModelIndex parent = index.parent();
+    if (!parent.isValid())
+        return false;
+    for (int i = 0; i < tree->rowCount(parent); i++) {
+        const QModelIndex sibling = tree->index(i, 0, parent);
+        if (sibling != index
+            && tree->action(sibling) == Actions::Replace
+            && tree->type(sibling) == tree->type(index)
+            && tree->offset(sibling) == tree->offset(index))
+            return true;
+    }
+    return false;
+}
+
 static void countImageItems(const TreeModel* tree, const QModelIndex & index, int & regions, int & volumes,
                             int & files, int & edits)
 {
@@ -185,7 +201,9 @@ static void countImageItems(const TreeModel* tree, const QModelIndex & index, in
         default:            break;
     }
     const UINT8 action = tree->action(index);
-    if (action == Actions::Replace || action == Actions::Remove || action == Actions::Erase)
+    if (action == Actions::Replace || action == Actions::Insert || action == Actions::Erase)
+        edits++;
+    else if (action == Actions::Remove && !isReplacedOldItem(tree, index))
         edits++;
     for (int i = 0; i < tree->rowCount(index); i++)
         countImageItems(tree, tree->index(i, 0, index), regions, volumes, files, edits);
@@ -1030,6 +1048,7 @@ void UEFITool::refreshVirtualView()
 
     delete virtualParser;
     virtualParser = newParser;
+    virtualProxy->setSourceModel(NULL);
     delete virtualModel;
     virtualModel = newModel;
     virtualProxy->setSourceModel(virtualModel);
@@ -1351,7 +1370,7 @@ void UEFITool::extractVirtualItem(const UINT8 mode)
         name += UString("_") + virtualModel->text(index);
 
     QString fileName = QFileDialog::getSaveFileName(this, tr("Extract virtual item"),
-                                                    QDir(currentDir).filePath(name + UString(".bin")),
+                                                    QDir(extractDir).filePath(name + UString(".bin")),
                                                     tr("Firmware images (*.bin *.rom *.fd *.cap);;All files (*)"));
     if (fileName.isEmpty())
         return;
@@ -1363,6 +1382,7 @@ void UEFITool::extractVirtualItem(const UINT8 mode)
     }
     file.write(reinterpret_cast<const char*>(data.constData()), data.size());
     file.close();
+    extractDir = QFileInfo(fileName).absolutePath();
 }
 
 void UEFITool::showRepairGuideForVirtualItem()
